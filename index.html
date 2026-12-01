@@ -6274,7 +6274,10 @@ function orgEditModal(){
       Object.values(window._zoneRegionMap).forEach(function(r){ if (r && !seen[r]) { seen[r]=true; list.push(r); } });
     }
     list.sort();
-    list.push('Cross Sales'); // special bucket for reps with no zone mapping — not a real region, added manually
+    // 'Cross Sales' = reps with no zone mapping. Offer it only when such reps exist (UAE folds them into
+    // Nomination Sales, so it would show nothing) - or when this user already has it, so it is never lost (01-Dec-2026)
+    var _hasCross = (repsRawOriginal || []).some(function(r){ return !r.isBranch && (!r.zone || r.zone === 'Cross Sales'); });
+    if (_hasCross || (person && String(person.region || '').split(',').map(function(x){ return x.trim(); }).indexOf('Cross Sales') > -1)) list.push('Cross Sales');
     return list;
   })();
 
@@ -6365,7 +6368,10 @@ function addUserModal(){
       Object.values(window._zoneRegionMap).forEach(function(r){ if (r && !seen[r]) { seen[r]=true; list.push(r); } });
     }
     list.sort();
-    list.push('Cross Sales'); // special bucket for reps with no zone mapping — not a real region, added manually
+    // 'Cross Sales' = reps with no zone mapping. Offer it only when such reps exist (UAE folds them into
+    // Nomination Sales, so it would show nothing) - or when this user already has it, so it is never lost (01-Dec-2026)
+    var _hasCross = (repsRawOriginal || []).some(function(r){ return !r.isBranch && (!r.zone || r.zone === 'Cross Sales'); });
+    if (_hasCross || false) list.push('Cross Sales');
     return list;
   })();
   var allPeople = orgDataReady ? (orgData.hierarchy||[]).concat(orgData.directReports||[]).concat(orgData.support||[]) : [];
