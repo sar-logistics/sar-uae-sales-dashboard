@@ -309,11 +309,10 @@ async function arDetail(db, customers) {
   const fields = AR_DETAIL_FIELDS.map((f) => f[0]);
   const meta = await db.collection("_meta").findOne({ _id: AR_META_ID });
   if (!meta || !meta.currentBatch) return { status: 200, json: { success: true, fields, rows: [] } };
-  const projection = { _id: 0, "Customer Name": 1, Organization: 1, "Transaction No": 1, "House No.": 1, "Outstanding (AED)": 1 };
-  AR_DETAIL_FIELDS.forEach((f) => { projection[f[1]] = 1; });
+  // Whole documents: several sheet headers end in "." ("House No.", "Reference No."), which a MongoDB
+  // projection would read as a field path. The open-item set is small (a few hundred lines).
   const docs = await db.collection(AR_COLLECTION).find(
-    { _batch: meta.currentBatch, _paid: { $ne: true }, _dso: { $ne: true } },
-    { projection }
+    { _batch: meta.currentBatch, _paid: { $ne: true }, _dso: { $ne: true }, Organization: { $in: names } }
   ).toArray();
   const s = (v) => String(v == null ? "" : v).trim();
   const rows = docs
