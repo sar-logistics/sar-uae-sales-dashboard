@@ -3246,13 +3246,15 @@ var zoneSection = sectionHeader('Zones', (state.filterZones||[]).length, zoneOpe
         }
         return btnHtml;
       })())
+      // AR: LOB dropdown instead of the Filters button
+      +(state.page === 'ar' ? _arTopFilters() : '')
       +'<div style="flex:1;min-width:8px;"></div>'
       // Refresh — pushed to the far right, filled accent style with stronger shadow
       // Spacer pushes Feedback + Refresh to the right
       +'<div style="flex:1;"></div>'
       +'<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'
         +'<button data-act="feedbackOpen" class="btnq" style="display:flex;align-items:center;gap:5px;background:#FFFFFF;border:none;border-radius:999px;padding:6px 12px;font-size:11px;font-weight:700;color:#3C5275;cursor:pointer;white-space:nowrap;border:1.5px solid #D8E1F0;box-shadow:'+pillShadow+';"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Feedback</button>'
-        +(['usage','teams','admin','org','ar'].indexOf(state.page) >= 0 ? '' : '<button data-act="refreshData" id="refresh-btn" class="btnq" style="display:flex;align-items:center;gap:6px;background:linear-gradient(135deg,'+BRAND_A1+','+BRAND_A2+');border:none;border-radius:999px;padding:7px 14px;font-size:11.5px;font-weight:700;color:#FFFFFF;cursor:pointer;transition:box-shadow 0.15s,transform 0.15s;white-space:nowrap;box-shadow:0 2px 6px '+BRAND_A2+'45,0 1px 2px '+BRAND_A2+'30;"><svg id="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.5s ease;flex-shrink:0;"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>Refresh</button>')
+        +(['usage','teams','admin','org'].indexOf(state.page) >= 0 ? '' : '<button data-act="refreshData" id="refresh-btn" class="btnq" style="display:flex;align-items:center;gap:6px;background:linear-gradient(135deg,'+BRAND_A1+','+BRAND_A2+');border:none;border-radius:999px;padding:7px 14px;font-size:11.5px;font-weight:700;color:#FFFFFF;cursor:pointer;transition:box-shadow 0.15s,transform 0.15s;white-space:nowrap;box-shadow:0 2px 6px '+BRAND_A2+'45,0 1px 2px '+BRAND_A2+'30;"><svg id="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.5s ease;flex-shrink:0;"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>Refresh</button>')
         +'<button data-act="logoutUser" class="btnq" title="Logout" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;background:#FFFFFF;border:1.5px solid #E2E8F0;border-radius:50%;cursor:pointer;transition:border-color 0.15s,box-shadow 0.15s;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>'
       +'</div>'
     +'</div>'
@@ -5776,244 +5778,1525 @@ function financePage(){
 
 
 /* ====================== ACCOUNTS RECEIVABLE ====================== */
-// Customer outstanding from the "SAR_UAE - Accounts Receivable" sheet, pushed by apps-script/arSync.gs
-// (Finance Pendency rules) and read back server-aggregated via /api/mongo-batch?action=ar.
-// Amounts are AED; the page's currency switch shows them in USD (÷ state.rate) or AED.
-//   Net = Not Due + Overdue + On Account. An invoice with Overdue Days > 0 is Overdue, else Not Due;
-//   a line with no Transaction No is On Account. Avg DSO = Σ days ÷ invoices from the sync's DSO
-//   totals (paid invoices included).
-var arData = null, arDataReady = false, arDataLoading = false, arDataError = '';
-var arState = { search: '', open: {}, sort: 'net', dir: -1 };
-var AR_UAE_EDGES = [15, 30, 45, 60, 90, 120, 180];
-var AR_UAE_SLABS = (function(){
+// Customer outstanding from the AR sheet (pushed by apps-script/arSync.gs).
+// One row per sheet line with a non-zero Outstanding:
+//   has a Transaction No. → invoice, bucketed by Overdue Days (≤0 = Not Due)
+//   no Transaction No.    → On Account (receipts / payments / JVs / previous-year
+//                           balances not matched to an invoice). Same rule as the
+//                           sheet's "On Account Total" lines, so either sign counts.
+// Total Outstanding = invoices · Net = Total − On Account.
+function _arIsOa(r){ return !String(r.txn || '').trim(); }
+// customer → { rep (normalized): { sp, z } } from invoice lines; rebuilt when the AR data reloads
+var _arRepOaCache = { rows:null, map:null };
+function _arRepOaMap(){
+  if (_arRepOaCache.rows === arRows) return _arRepOaCache.map;
+  var m = {};
+  (arRows || []).forEach(function(r){
+    if (_arIsOa(r) || !r.sp) return;
+    var c = m[r.c] || (m[r.c] = {}), k = normalizeName(r.sp);
+    if (!c[k]) c[k] = { sp: r.sp, z: r.z };
+  });
+  _arRepOaCache = { rows: arRows, map: m };
+  return m;
+}
+// UAE: one group for every AR line (the sheet has no zone); no GL Group column, so no default GL filter
+var AR_UAE_ZONE = 'UAE';
+var AR_DEFAULT_GL = [];
+var arRows = null, arDso = [], arMeta = null, arDataReady = false, arDataLoading = false, arDataError = '';
+// fg = text / bar colour, bg = header tint
+var AR_COLORS = {
+  nd: { fg:'#0F7048', bg:'#E6F5EC' },
+  oa: { fg:'#7A510E', bg:'#FBF1DA' },
+  net:{ fg:'#0D2B5E', bg:'#E4ECF8' },
+  due:{ fg:'#8E1F1B', bg:'#FBE4E1' }   // Outstanding Due = all overdue slabs
+};
+// Overdue buckets, set as "slabs" like the Logisys report: up to 9 slabs, each
+// ticked on/off with a day limit. Every ticked slab closes a bucket:
+// 15, 30 → 0-15, 15-30, 30+. An admin saves them for everyone (_meta "ar_buckets").
+var AR_SLAB_COUNT = 9;
+var AR_DEFAULT_SLABS = [15, 30, 45, 60, 90, 120, 180, 0, 0].map(function(d){ return { on: d > 0, d: d }; });
+function _arSlabEdges(slabs){ return slabs.filter(function(x){ return x.on; }).map(function(x){ return Number(x.d); }); }
+function _arSlabsFromEdges(e){
   var out = [];
-  for (var i = 0; i <= AR_UAE_EDGES.length; i++) {
-    var lo = i ? AR_UAE_EDGES[i-1] : 0, hi = i < AR_UAE_EDGES.length ? AR_UAE_EDGES[i] : Infinity;
-    out.push({ key: 's' + i, label: hi === Infinity ? lo + '+' : (i ? lo : 1) + '–' + hi, max: hi });
+  for (var i = 0; i < AR_SLAB_COUNT; i++) out.push(i < e.length ? { on:true, d:e[i] } : { on:false, d:0 });
+  return out;
+}
+var AR_DEFAULT_EDGES = _arSlabEdges(AR_DEFAULT_SLABS);
+var AR_EDGES = AR_DEFAULT_EDGES.slice();
+var AR_BUCKETS = [];
+// amber → dark red; buckets pick evenly spread steps
+var AR_RAMP = [['#9A5A00','#FFF4DE'],['#A3500A','#FEEFDD'],['#A8470F','#FDEBDD'],['#A63D16','#FCE7DC'],['#A3331C','#FCE3DC'],['#9B2B1E','#FBDFD9'],['#93231F','#FADBD7'],['#841C1A','#F7D5D2'],['#741515','#F4CFCD']];
+function _arValidEdges(e){
+  if (!Array.isArray(e) || e.length < 1 || e.length > AR_SLAB_COUNT) return false;
+  for (var i = 0; i < e.length; i++) {
+    if (typeof e[i] !== 'number' || !isFinite(e[i]) || e[i] !== Math.floor(e[i]) || e[i] < 1 || e[i] > 3650) return false;
+    if (i && e[i] <= e[i - 1]) return false;
+  }
+  return true;
+}
+function _arBucketList(edges){
+  var n = edges.length + 1, out = [];
+  for (var i = 0; i < n; i++) {
+    var lo = i ? edges[i - 1] : 0, hi = i < edges.length ? edges[i] : Infinity;
+    out.push({ key:'b' + (i + 1), label: hi === Infinity ? lo + '+' : lo + '-' + hi, max:hi,
+               color: AR_RAMP[n === 1 ? 0 : Math.round(i * (AR_RAMP.length - 1) / (n - 1))] });
   }
   return out;
-})();
-var AR_UAE_RAMP = ['#C98A12','#C47A14','#BD6A18','#B55A1B','#AC4B1E','#A23D20','#962F22','#882224'];
-
-function _arUaeNum(v){ if (v == null) return 0; if (typeof v === 'number') return isFinite(v) ? v : 0;
-  var s = String(v).trim(); if (!s) return 0; var neg = s.charAt(0) === '(' || s.indexOf('-') !== -1;
-  var n = parseFloat(s.replace(/[^0-9.]/g, '')); return isFinite(n) ? (neg ? -n : n) : 0; }
-function _arUaeEsc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function _arUaeSlabOf(od){ for (var i = 0; i < AR_UAE_SLABS.length; i++) if (od <= AR_UAE_SLABS[i].max) return AR_UAE_SLABS[i].key; return AR_UAE_SLABS[AR_UAE_SLABS.length-1].key; }
-
-// Whole-number money in the page currency; negatives in brackets (credits / On Account)
-function _arUaeMoney(v){
-  var x = state.currency === 'USD' ? (v || 0) / (state.rate || 3.6725) : (v || 0);
-  var r = Math.round(Math.abs(x));
-  if (!r) return '<span style="color:#C7D0DD;">–</span>';
-  var s = (state.currency === 'USD' ? '$' : 'AED ') + r.toLocaleString('en-US');
-  return x < 0 ? '(' + s + ')' : s;
 }
-function _arUaeMoneyShort(v){ var t = fmtCur(Math.abs(v || 0)); return v < 0 ? '(' + t + ')' : t; }
-
-// payload.rows = [customer, sp, lob, type, gl, txn, tdate, bill, out, od, due, ndue, ageing, credit, oa,
-//                 startKind, branch, refNo, houseNo, invoiceCurrency]; payload.dso = [customer, sp, lob, gl, days, count]
-function _arUaeDecode(p){
-  var D = p.dicts || {}, pick = function(d, i){ return (d && d[i] != null) ? d[i] : ''; };
-  var rows = (p.rows || []).map(function(r){ return {
-    customer: pick(D.customer, r[0]) || 'On Account', sales: pick(D.sp, r[1]) || 'Unassigned', lob: pick(D.lob, r[2]) || '',
-    type: pick(D.type, r[3]), txn: String(r[5] || ''), tdate: String(r[6] || ''), bill: _arUaeNum(r[7]), out: _arUaeNum(r[8]),
-    od: _arUaeNum(r[9]), credit: r[13] == null ? null : _arUaeNum(r[13]), oa: !!r[14],
-    branch: String(r[16] || ''), ref: String(r[17] || ''), house: String(r[18] || ''), cur: String(r[19] || '') }; });
-  var dso = {};
-  (p.dso || []).forEach(function(g){ var c = pick(D.customer, g[0]) || 'On Account';
-    var x = dso[c] || (dso[c] = { days: 0, n: 0 }); x.days += _arUaeNum(g[4]); x.n += _arUaeNum(g[5]); });
-  return { asOn: p.asOn || null, pushedAt: p.pushedAt || null, rows: rows, dso: dso, empty: !!p.empty };
+function _arSetBuckets(edges){
+  AR_EDGES = _arValidEdges(edges) ? edges.slice() : AR_DEFAULT_EDGES.slice();
+  Object.keys(AR_COLORS).forEach(function(k){ if (/^b\d+$/.test(k)) delete AR_COLORS[k]; });
+  AR_BUCKETS = _arBucketList(AR_EDGES);
+  AR_BUCKETS.forEach(function(b){ AR_COLORS[b.key] = { fg:b.color[0], bg:b.color[1] }; });
 }
+_arSetBuckets(AR_DEFAULT_EDGES);
+// Ageing slab columns shown or folded (per viewer, remembered in this browser)
+function _arSlabsOpen(){
+  if (state.arSlabsOpen === undefined) {
+    try { state.arSlabsOpen = localStorage.getItem('sar_ar_slabs_open') === '1'; } catch (e) { state.arSlabsOpen = false; }
+  }
+  return !!state.arSlabsOpen;
+}
+// Darker solid line from the column-name row down: after Net, after the last slab,
+// and between each of the columns after the slabs (the band row above stays plain)
+var AR_GROUP_SEP = 'border-right:1px solid #BCC8D9;';   // a shade darker than the normal #DDE5F0 lines
+function _arSepAfter(key){
+  return key === 'net' || key === 'due' || key === 'nd' || key === 'oa' || key === 'cd' || (_arSlabsOpen() && AR_BUCKETS.length && key === AR_BUCKETS[AR_BUCKETS.length - 1].key);
+}
+function _arOverdue(a){ return AR_BUCKETS.reduce(function(s, b){ return s + (a[b.key] || 0); }, 0); }
+function _arCanEditBuckets(){ return !!currentUser && (currentUser.role || '').toLowerCase().trim() === 'admin'; }
 
-function fetchArData(cb, force){
-  if (arDataLoading) return;
-  arDataLoading = true; arDataError = '';
+function fetchArData(callback, force){
+  arDataLoading = true;
   fetch('/api/mongo-batch?action=ar' + (force ? '&force=1' : ''))
     .then(function(r){ return r.json(); })
     .then(function(d){
-      if (!d || !d.success) throw new Error((d && (d.error || d.detail)) || 'AR data failed to load');
-      arData = _arUaeDecode(d); arDataReady = true;
+      if (!d || !d.success) throw new Error((d && d.error) || 'AR data failed to load');
+      var D = d.dicts || {};
+      // UAE payload (api/_ar.js): [customer, sp, lob, type, gl, txn, transDate, bill, outstanding, overdueDays,
+      // due, notDue, ageing, creditDays, onAccount, startKind, branch, refNo, houseNo, invoiceCurrency].
+      // The UAE AR sheet has no Sales Person / zone, so every line sits in one group (AR_UAE_ZONE).
+      // Blank Credit Days = 0, as the sheet counts Overdue Days (so the Due Date is the invoice date).
+      arRows = (d.rows || []).map(function(r){
+        var bk = r[15] && r[15] !== 'Trans. Date' ? r[15] : '';
+        return { c:D.customer[r[0]], sp:D.sp[r[1]], z:AR_UAE_ZONE, lob:D.lob[r[2]], br:r[16] || '',
+                 loc:r[16] || '', ty:D.type[r[3]], txn:r[5], d:r[6], bill:r[7], o:r[8],
+                 od:r[9], cd:(r[13] == null ? 0 : r[13]), h:r[18] || '', jo:'', gl:(D.gl || [])[r[4]] || '', bd:'', bk:bk };
+      });
+      // DSO totals per customer / rep / LOB (paid invoices included): Σ days and invoice count
+      arDso = (d.dso || []).map(function(x){
+        return { c:D.customer[x[0]], sp:D.sp[x[1]], z:AR_UAE_ZONE, lob:D.lob[x[2]], gl:(D.gl || [])[x[3]] || '', days:x[4] || 0, n:x[5] || 0 };
+      });
+      arMeta = { asOn:d.asOn, pushedAt:d.pushedAt, buckets:d.buckets || null };
+      _arSetBuckets(d.buckets && d.buckets.edges);
+      arDataReady = true; arDataError = '';
     })
-    .catch(function(e){ arDataError = e.message || String(e); arDataReady = true; })
-    .then(function(){ arDataLoading = false; if (cb) cb(); });
+    .catch(function(e){ arDataError = e.message || String(e); arDataReady = false; })
+    .finally(function(){ arDataLoading = false; if (callback) callback(); });
 }
 
-function _arUaeAgg(lines){
-  var a = { net: 0, due: 0, nd: 0, oa: 0, inv: 0, maxOd: 0, slab: {} };
-  AR_UAE_SLABS.forEach(function(s){ a.slab[s.key] = 0; });
-  lines.forEach(function(r){
-    a.net += r.out;
-    if (r.oa) { a.oa += r.out; return; }
-    a.inv++;
-    if (r.od > 0) { a.due += r.out; a.slab[_arUaeSlabOf(r.od)] += r.out; if (r.out > 0 && r.od > a.maxOd) a.maxOd = r.od; }
-    else a.nd += r.out;
+function _arBucket(od){
+  if (!(od > 0)) return 'nd';
+  for (var i = 0; i < AR_BUCKETS.length; i++) if (od <= AR_BUCKETS[i].max) return AR_BUCKETS[i].key;
+  return AR_BUCKETS[AR_BUCKETS.length - 1].key;
+}
+
+// Same access as the rest of the dashboard (_getRLSReps): a Sales Rep sees
+// their own customers, a Zonal Manager their zones, a Regional Manager the
+// zones of their regions; Admin / HR (and managers with no zone/region set)
+// see everything. Returns null when unrestricted.
+function _arScope(){
+  return null;   // UAE: the AR sheet has no Sales Person / zone yet, so everyone sees all customers
+  if (!currentUser) return null;
+  var role = (currentUser.role || '').toLowerCase().trim();
+  if (role === 'sales rep') return { reps: [normalizeName(_myRepName())] };
+  if (role === 'zonal manager') {
+    var zs = _userZones(currentUser);
+    return zs.length ? { zones: zs } : null;
+  }
+  if (role === 'regional manager') {
+    var regions = (currentUser.region || '').split(',').map(function(s){ return s.trim().toLowerCase(); }).filter(Boolean);
+    if (!regions.length) return null;
+    var zones = Object.keys(window._zoneRegionMap || {}).filter(function(z){
+      return regions.indexOf((window._zoneRegionMap[z] || '').toLowerCase()) > -1;
+    });
+    if (regions.indexOf('cross sales') > -1) zones.push('Cross Sales');
+    return zones.length ? { zones: zones } : null;
+  }
+  return null;
+}
+
+// Document Type ("Type" column): a line can carry several, one per line of the cell
+function _arTypes(r){
+  var t = String(r.ty || '').split(/\s*\n\s*/).map(function(x){ return x.trim(); }).filter(Boolean);
+  return t.length ? t : [''];
+}
+// Rows the user may see, after the top-bar filters (LOB / zone / region / rep), GL Group and Document Type
+// (skipLob / skipType: ignore that filter, so its dropdown can show each option's own total)
+function _arVisibleRows(list, skipLob, skipType){
+  list = list || arRows;
+  if (!list) return [];
+  var scope = _arScope();
+  var fz = [], fr = [];   // UAE: no zone / region on AR lines
+  var frep = [];          // UAE: no Sales Person on AR lines
+  var flob = state.arLobs || [];
+  var fgl = state.filterGl || [];
+  var fty = skipType ? [] : (state.arTypes || []);
+  var regionMap = window._zoneRegionMap || {};
+  // Sales Rep view: On Account lines have no Sales Person in the AR report (the sync gives them the customer's
+  // most frequent rep), so every rep with an invoice of that customer sees the customer's On Account too,
+  // under that rep's own zone (user, 24-Nov-2026). Managers / Admin still see each On Account line once.
+  if (scope && scope.reps && list === arRows) {
+    var oaFor = _arRepOaMap();
+    list = list.map(function(r){
+      if (!_arIsOa(r) || scope.reps.indexOf(normalizeName(r.sp)) > -1) return r;
+      var mine = null;
+      scope.reps.some(function(rep){ var x = (oaFor[r.c] || {})[rep]; if (x) { mine = x; return true; } return false; });
+      return mine ? Object.assign({}, r, { sp: mine.sp, z: mine.z }) : r;
+    });
+  }
+  return list.filter(function(r){
+    if (scope) {
+      if (scope.reps && scope.reps.indexOf(normalizeName(r.sp)) === -1) return false;
+      if (scope.zones && scope.zones.indexOf(r.z) === -1) return false;
+    }
+    if (fz.length && fz.indexOf(r.z) === -1) return false;
+    if (!fz.length && fr.length && fr.indexOf(r.z === 'Cross Sales' ? 'Cross Sales' : (regionMap[r.z] || '')) === -1) return false;
+    if (frep.length && frep.indexOf(normalizeName(r.sp)) === -1) return false;
+    if (!skipLob && flob.length && flob.indexOf(r.lob) === -1) return false;
+    if (fgl.length && fgl.indexOf(r.gl || '') === -1) return false;
+    if (fty.length && !_arTypes(r).some(function(t){ return fty.indexOf(t) > -1; })) return false;
+    return true;
   });
+}
+// GL Group Name values for the Filters panel ('' = rows with no GL group)
+function _arGlGroups(){
+  var seen = {};
+  (arRows || []).concat(arDso || []).forEach(function(r){ seen[r.gl || ''] = 1; });
+  return Object.keys(seen).sort(function(a, b){ return (a === '') - (b === '') || a.localeCompare(b); });
+}
+
+function _arEmptyAgg(){
+  var a = { total:0, nd:0, oa:0, inv:0, dsoN:0, dsoD:0 };
+  AR_BUCKETS.forEach(function(b){ a[b.key] = 0; });
   return a;
 }
-function _arUaeDsoTxt(x){ if (!x || !x.n) return '<span style="color:#C7D0DD;">–</span>';
-  var d = Math.round(x.days / x.n);
-  return '<span title="Average DSO: ' + (x.days / x.n).toFixed(1) + ' days over ' + x.n + ' invoices (paid ones included)">' + d + '</span>'; }
-
-function _arUaeCustomers(){
-  var q = arState.search.trim().toLowerCase(), by = {}, order = [];
-  arData.rows.forEach(function(r){
-    if (q && (r.customer + ' ' + r.txn + ' ' + r.branch + ' ' + r.ref + ' ' + r.house).toLowerCase().indexOf(q) === -1) return;
-    if (!by[r.customer]) { by[r.customer] = []; order.push(r.customer); }
-    by[r.customer].push(r);
-  });
-  var list = order.map(function(c){
-    var lines = by[c], bc = {};
-    lines.forEach(function(r){ if (r.branch) bc[r.branch] = (bc[r.branch] || 0) + 1; });
-    var branch = Object.keys(bc).sort(function(x, y){ return bc[y] - bc[x]; })[0] || '';
-    return { name: c, lines: lines, agg: _arUaeAgg(lines), dso: arData.dso[c] || null, branch: branch };
-  });
-  var k = arState.sort, dir = arState.dir;
-  var val = function(c){ return k === 'name' ? c.name.toLowerCase() : k === 'dso' ? (c.dso && c.dso.n ? c.dso.days / c.dso.n : -1)
-    : k === 'oldest' ? c.agg.maxOd : (c.agg[k] || 0); };
-  list.sort(function(a, b){ var x = val(a), y = val(b); return x < y ? -dir : x > y ? dir : 0; });
-  return list;
+function _arAdd(agg, r){
+  if (_arIsOa(r)) { agg.oa += -r.o; return; }
+  agg.total += r.o; agg[_arBucket(r.od)] += r.o;
+  if (r.o > 0) agg.inv++;
 }
 
-function _arUaeKpi(label, value, sub, color){
-  return '<div style="flex:1;min-width:150px;background:#FFFFFF;border:1px solid #E3EAF4;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(13,43,94,0.05);">'
-    + '<div style="font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#7C8DA6;">' + label + '</div>'
-    + '<div style="font-family:\'DM Mono\',monospace;font-size:19px;font-weight:600;color:' + (color || '#0D2B5E') + ';margin-top:4px;white-space:nowrap;">' + value + '</div>'
-    + (sub ? '<div style="font-size:10.5px;color:#94A3B8;font-weight:600;margin-top:2px;">' + sub + '</div>' : '')
+// Zone → customers, honouring the customer search box
+function _arModel(){
+  var q = (state.arSearch || '').toLowerCase().trim();
+  var rows = _arVisibleRows();
+  // forgiving search (case, spaces, dots, dashes ignored; several words in any order)
+  if (q) rows = rows.filter(function(r){ return window.fpMatch ? window.fpMatch(r.c, q) : (r.c || '').toLowerCase().indexOf(q) > -1; });
+  var grand = _arEmptyAgg(), zones = {}, custSet = {};
+  rows.forEach(function(r){
+    _arAdd(grand, r);
+    custSet[r.c] = 1;
+    var Z = zones[r.z] || (zones[r.z] = { name:r.z, agg:_arEmptyAgg(), cust:{} });
+    _arAdd(Z.agg, r);
+    var C = Z.cust[r.c] || (Z.cust[r.c] = { name:r.c, agg:_arEmptyAgg(), reps:{}, cd:{} });
+    _arAdd(C.agg, r);
+    if (r.sp) C.reps[r.sp] = 1;
+    if (!_arIsOa(r) && r.o > 0 && r.cd !== null && r.cd !== undefined) C.cd[r.cd] = (C.cd[r.cd] || 0) + 1;
+  });
+  // Average DSO: zone / Grand Total cover every customer with invoices (paid ones too);
+  // a customer row shows its own when it's listed
+  var dsoRows = _arVisibleRows(arDso || []);
+  if (q) dsoRows = dsoRows.filter(function(r){ return window.fpMatch ? window.fpMatch(r.c, q) : (r.c || '').toLowerCase().indexOf(q) > -1; });
+  dsoRows.forEach(function(r){
+    grand.dsoN += r.n; grand.dsoD += r.days;
+    var Z = zones[r.z];
+    if (!Z) return;
+    Z.agg.dsoN += r.n; Z.agg.dsoD += r.days;
+    var Cu = Z.cust[r.c];
+    if (Cu) { Cu.agg.dsoN += r.n; Cu.agg.dsoD += r.days; }
+  });
+  var sortKey = (state.arSort && state.arSort.key) || 'net', dir = (state.arSort && state.arSort.dir) || -1;
+  function val(x){
+    return sortKey === 'name' ? x.name.toLowerCase() : sortKey === 'net' ? x.agg.total - x.agg.oa
+      : sortKey === 'due' ? _arOverdue(x.agg)
+      : sortKey === 'dso' ? (x.agg.dsoN ? x.agg.dsoD / x.agg.dsoN : -1e9) : (x.agg[sortKey] || 0);
+  }
+  var zoneList = sortZones(Object.keys(zones)).map(function(zn){
+    var Z = zones[zn];
+    Z.custList = Object.keys(Z.cust).map(function(k){
+      var C = Z.cust[k];
+      // most common credit days across the customer's open invoices
+      var best = null, bestN = 0;
+      Object.keys(C.cd).forEach(function(cd){ if (C.cd[cd] > bestN) { bestN = C.cd[cd]; best = cd; } });
+      C.creditDays = best;
+      C.repList = Object.keys(C.reps).map(_arRepName).filter(function(n, i, all){ return n && all.indexOf(n) === i; }).sort();
+      return C;
+    }).sort(function(a, b){
+      var va = val(a), vb = val(b);
+      return va < vb ? -dir : va > vb ? dir : 0;
+    });
+    return Z;
+  });
+  // Due only / KPI card filter: only the customers that have that amount are listed; their zones and the
+  // table's total row add up what is listed ("Total shown"). The KPI cards keep the full figures (base).
+  var base = grand, nCust = Object.keys(custSet).length, nRows = rows.length;
+  var chip = state.arChip;
+  if (chip === 'due' || chip === 'nd' || chip === 'oa') {
+    var keep = chip === 'due' ? function(C){ return _arOverdue(C.agg) >= 1; } : function(C){ return (C.agg[chip] || 0) >= 1; };
+    grand = _arEmptyAgg(); nCust = 0;
+    zoneList = zoneList.map(function(Z){
+      var list = Z.custList.filter(keep);
+      if (!list.length) return null;
+      var a = _arEmptyAgg();
+      list.forEach(function(C){ Object.keys(a).forEach(function(k){ a[k] += C.agg[k] || 0; }); });
+      Object.keys(grand).forEach(function(k){ grand[k] += a[k]; });
+      nCust += list.length;
+      return Object.assign({}, Z, { custList:list, agg:a });
+    }).filter(Boolean);
+    nRows = nCust;
+  }
+  return { grand:grand, base:base, zones:zoneList, customers:nCust, rowCount:nRows };
+}
+
+function _arFull(v){
+  var val = state.currency === 'USD' ? v / state.rate : v;
+  var sym = state.currency === 'USD' ? '$' : 'AED ';
+  var s = Math.abs(val).toLocaleString('en-US', { maximumFractionDigits:0 });
+  return val < 0 ? '(' + sym + s + ')' : sym + s;
+}
+// Average DSO = Σ days ÷ number of invoices; days = last receipt (as-on while outstanding) − start date
+// (AR sheet "Logic" tab: Sea OVR Receivable in the GL Type Org Mapping → ATA/ETA, Air Overseas/Sub Agents
+// in the mapping → ATD/ETD, else Trans. Date) — no credit days; invoices with negative outstanding left out
+function _arDsoTxt(a){
+  if (!a.dsoN) return '<span style="color:#D5DCE6;">–</span>';
+  var v = a.dsoD / a.dsoN;
+  var d = Math.round(v);   // whole days; the exact value is in the tooltip
+  return '<span title="Average DSO: '+v.toFixed(2)+' days over '+a.dsoN.toLocaleString('en-US')+' invoices" style="color:'+(d > 0 ? '#A3331C' : '#0F7048')+';">'+d+'</span>';
+}
+// AR page: negatives in brackets, e.g. On Account (AED 1.62 Mn)
+function _arCur(v){ return _arAmt(v); }   // same format as the table: (AED 1.62 Mn), AED 84.4k (04-Dec-2026)
+
+// "Due date" (04-Dec-2026, same as Finance Pendency): pick a later date to see what will be overdue by then,
+// assuming no new payments. Every invoice's overdue days (negative = days left in its credit period) and each
+// open invoice's DSO days move forward by the gap. Screen only - nothing is saved, the data is unchanged.
+var _arAppliedDelta = 0;
+var _AR_ASON_MON = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
+function _arDataDate(){
+  var m = String(arMeta && arMeta.asOn || '').match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
+  return m && _AR_ASON_MON[m[2].toLowerCase()] != null ? Date.UTC(+m[3], _AR_ASON_MON[m[2].toLowerCase()], +m[1]) : null;
+}
+function _arAsOnDelta(){
+  var base = _arDataDate(); if (base == null || !state.arAsOn) return 0;
+  var t = Date.parse(state.arAsOn + 'T00:00:00Z'); if (isNaN(t)) return 0;
+  return Math.max(0, Math.round((t - base) / 864e5));
+}
+function _arApplyAsOn(){
+  if (!arRows) return;
+  var delta = _arAsOnDelta(), fresh = arRows.length && arRows[0].od0 === undefined;
+  if (!fresh && delta === _arAppliedDelta) return;
+  var open = {};
+  arRows.forEach(function(r){
+    if (r.od0 === undefined) r.od0 = r.od;
+    r.od = typeof r.od0 === 'number' ? r.od0 + delta : r.od0;
+    if (String(r.txn || '').trim() && r.o >= 1) { var k = [r.c, r.sp, r.z, r.lob, r.gl].join('|'); open[k] = (open[k] || 0) + 1; }
+  });
+  (arDso || []).forEach(function(x){
+    if (x.days0 === undefined) x.days0 = x.days;
+    x.days = x.days0 + delta * (open[[x.c, x.sp, x.z, x.lob, x.gl].join('|')] || 0);
+  });
+  _arAppliedDelta = delta;
+}
+function _arFmtDay(ms){ var d = new Date(ms); return d.getUTCDate() + ' ' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getUTCMonth()] + ' ' + d.getUTCFullYear(); }
+function _arIso(ms){ return new Date(ms).toISOString().slice(0, 10); }
+function _arAsOnBar(){
+  var base = _arDataDate(); if (base == null) return '';
+  var cur = state.arAsOn || '';
+  return '<div class="ar-ason"><span class="ar-ason-l">Due date</span>'
+    + '<label class="ar-ason-b ar-ason-pick'+(cur ? ' on' : '')+'" title="'+(cur ? 'Showing what is overdue by this date (assuming no new payments). Click to change' : 'Pick a date to see what will be overdue by then')+'"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>'
+    + (cur ? _arFmtDay(Date.parse(cur + 'T00:00:00Z')) : 'Pick date')
+    + '<input type="date" id="ar-ason-date" min="'+_arIso(base + 864e5)+'" value="'+cur+'"></label>'
+    + (cur ? '<button data-act="arPgAsOn" data-val="" class="ar-ason-clr" title="Clear the date: show all, as synced">✕</button>' : '')
     + '</div>';
 }
-
-function _arUaeTable(){
-  var custs = _arUaeCustomers();
-  var all = []; custs.forEach(function(c){ all = all.concat(c.lines); });
-  var G = _arUaeAgg(all), gd = { days: 0, n: 0 };
-  custs.forEach(function(c){ if (c.dso) { gd.days += c.dso.days; gd.n += c.dso.n; } });
-  if (!arState.search.trim()) { gd = { days: 0, n: 0 }; Object.keys(arData.dso).forEach(function(c){ gd.days += arData.dso[c].days; gd.n += arData.dso[c].n; }); }
-  var th = 'position:sticky;top:0;z-index:2;background:#F1F5FB;color:#41557A;font-size:10.5px;font-weight:800;padding:9px 10px;border-bottom:1px solid #DCE4F0;white-space:nowrap;cursor:pointer;user-select:none;';
-  var num = 'font-family:\'DM Mono\',monospace;font-size:11.5px;text-align:right;padding:8px 10px;white-space:nowrap;';
-  var arrow = function(k){ return arState.sort === k ? (arState.dir < 0 ? ' ▾' : ' ▴') : ''; };
-  var head = '<tr>'
-    + '<th onclick="arSortBy(\'name\')" style="' + th + 'text-align:left;min-width:260px;">Customer' + arrow('name') + '</th>'
-    + '<th style="' + th + 'text-align:left;cursor:default;">Branch</th>'
-    + '<th onclick="arSortBy(\'net\')" style="' + th + 'text-align:right;background:#E4ECF8;color:#0D2B5E;">Net Outstanding' + arrow('net') + '</th>'
-    + '<th onclick="arSortBy(\'nd\')" style="' + th + 'text-align:right;background:#E6F5EC;color:#0F7048;">Not Due' + arrow('nd') + '</th>'
-    + '<th onclick="arSortBy(\'due\')" style="' + th + 'text-align:right;background:#FBE4E1;color:#8E1F1B;">Overdue' + arrow('due') + '</th>'
-    + AR_UAE_SLABS.map(function(s, i){ return '<th style="' + th + 'text-align:right;cursor:default;color:' + AR_UAE_RAMP[i] + ';">' + s.label + 'd</th>'; }).join('')
-    + '<th onclick="arSortBy(\'oa\')" style="' + th + 'text-align:right;background:#FBF1DA;color:#7A510E;">On Account' + arrow('oa') + '</th>'
-    + '<th onclick="arSortBy(\'dso\')" style="' + th + 'text-align:right;">Avg DSO' + arrow('dso') + '</th>'
-    + '<th onclick="arSortBy(\'oldest\')" style="' + th + 'text-align:right;">Oldest (days)' + arrow('oldest') + '</th>'
-    + '</tr>';
-  var cells = function(a, dso, bold){
-    var w = bold ? 'font-weight:700;' : '';
-    return '<td style="' + num + w + 'color:#0D2B5E;background:rgba(228,236,248,0.35);">' + _arUaeMoney(a.net) + '</td>'
-      + '<td style="' + num + w + 'color:#0F7048;">' + _arUaeMoney(a.nd) + '</td>'
-      + '<td style="' + num + w + 'color:#8E1F1B;">' + _arUaeMoney(a.due) + '</td>'
-      + AR_UAE_SLABS.map(function(s, i){ return '<td style="' + num + w + 'color:' + AR_UAE_RAMP[i] + ';">' + _arUaeMoney(a.slab[s.key]) + '</td>'; }).join('')
-      + '<td style="' + num + w + 'color:#7A510E;">' + _arUaeMoney(a.oa) + '</td>'
-      + '<td style="' + num + w + 'color:#41557A;">' + _arUaeDsoTxt(dso) + '</td>'
-      + '<td style="' + num + w + 'color:' + (a.maxOd > 90 ? '#A3331C' : '#41557A') + ';">' + (a.maxOd || '<span style="color:#C7D0DD;">–</span>') + '</td>';
-  };
-  var ncol = 8 + AR_UAE_SLABS.length;
-  var body = '<tr style="background:#F7F9FD;"><td style="padding:9px 10px;font-size:12px;font-weight:800;color:#0D2B5E;">Grand Total · ' + custs.length + ' customers</td><td></td>' + cells(G, gd, true) + '</tr>';
-  window._arUaeShown = custs;
-  custs.forEach(function(c, i){
-    var open = !!arState.open[c.name];
-    body += '<tr onclick="arToggleCust(' + i + ')" style="cursor:pointer;border-top:1px solid #EEF2F8;" onmouseover="this.style.background=\'#F7FAFF\'" onmouseout="this.style.background=\'\'">'
-      + '<td style="padding:8px 10px;font-size:11.5px;font-weight:600;color:#15233B;"><span style="display:inline-block;width:12px;color:#7C8DA6;">' + (open ? '▾' : '▸') + '</span>' + _arUaeEsc(c.name)
-      + ' <span style="font-size:10px;color:#94A3B8;font-weight:600;">(' + c.agg.inv + ' inv)</span></td>'
-      + '<td style="padding:8px 10px;font-size:11px;color:#5B6B85;white-space:nowrap;">' + _arUaeEsc(c.branch) + '</td>'
-      + cells(c.agg, c.dso, false) + '</tr>';
-    if (open) body += '<tr><td colspan="' + ncol + '" style="padding:0 10px 12px 30px;background:#FBFCFE;">' + _arUaeLines(c.lines) + '</td></tr>';
-  });
-  if (!custs.length) body += '<tr><td colspan="' + ncol + '" style="padding:30px;text-align:center;color:#8A9AB5;font-size:12px;font-weight:600;">No outstanding for this search.</td></tr>';
-  return '<div style="overflow:auto;max-height:calc(100vh - 330px);border:1px solid #E3EAF4;border-radius:12px;background:#FFFFFF;">'
-    + '<table style="border-collapse:collapse;width:100%;"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
-}
-
-function _arUaeLines(lines){
-  var th = 'font-size:10px;font-weight:800;color:#5B6B85;padding:6px 8px;border-bottom:1px solid #E3EAF4;white-space:nowrap;text-align:left;';
-  var td = 'font-size:11px;color:#15233B;padding:5px 8px;white-space:nowrap;';
-  var nm = td + 'font-family:\'DM Mono\',monospace;text-align:right;';
-  var sorted = lines.slice().sort(function(a, b){ return (b.oa ? -1 : b.od) - (a.oa ? -1 : a.od); });
-  return '<table style="border-collapse:collapse;margin-top:6px;min-width:760px;"><thead><tr>'
-    + '<th style="' + th + '">Transaction No</th><th style="' + th + '">Trans. Date</th><th style="' + th + '">Reference / House No</th>'
-    + '<th style="' + th + '">Branch</th><th style="' + th + '">Inv. Cur</th><th style="' + th + 'text-align:right;">Bill Amount</th>'
-    + '<th style="' + th + 'text-align:right;">Outstanding</th><th style="' + th + 'text-align:right;">Overdue Days</th><th style="' + th + '">Status</th></tr></thead><tbody>'
-    + sorted.map(function(r){
-        var st = r.oa ? '<span style="color:#7A510E;font-weight:700;">On Account</span>'
-          : r.od > 0 ? '<span style="color:#8E1F1B;font-weight:700;">Overdue</span>' : '<span style="color:#0F7048;font-weight:700;">Not Due</span>';
-        return '<tr style="border-top:1px solid #F0F3F8;"><td style="' + td + '">' + (_arUaeEsc(r.txn) || '<span style="color:#94A3B8;">' + _arUaeEsc(r.type || '—') + '</span>') + '</td>'
-          + '<td style="' + td + '">' + _arUaeEsc(r.tdate) + '</td>'
-          + '<td style="' + td + '">' + _arUaeEsc([r.ref, r.house].filter(Boolean).join(' / ')) + '</td>'
-          + '<td style="' + td + '">' + _arUaeEsc(r.branch) + '</td>'
-          + '<td style="' + td + '">' + _arUaeEsc(r.cur) + '</td>'
-          + '<td style="' + nm + '">' + _arUaeMoney(r.bill) + '</td>'
-          + '<td style="' + nm + 'font-weight:700;">' + _arUaeMoney(r.out) + '</td>'
-          + '<td style="' + nm + (r.od > 0 && !r.oa ? 'color:#A3331C;' : '') + '">' + (r.oa ? '–' : r.od) + '</td>'
-          + '<td style="' + td + '">' + st + '</td></tr>';
-      }).join('')
-    + '</tbody></table>';
+// default LOBs of this dashboard (Air: Air Export + Import; Ocean: none = all LOBs)
+function _arDefLobs(){ return typeof AR_DEFAULT_LOBS !== 'undefined' ? AR_DEFAULT_LOBS.slice() : []; }
+// "Filtered: … ✕ Clear all" line under the toolbar whenever anything narrows the table
+function _arFilteredLine(){
+  var on = [], role = _arRole(), list = function(a){ return a.length > 2 ? a.length + ' selected' : a.join(', '); };
+  var flob = state.arLobs || [], defL = _arDefLobs();
+  var lobsDefault = flob.length === defL.length && defL.every(function(k){ return flob.indexOf(k) > -1; });
+  if (!lobsDefault) on.push('LOB: ' + (flob.length ? list(flob.map(function(k){ return AR_LOB_LABELS[k] || k; })) : 'All'));
+  if ((state.filterRegions || []).length && role !== 'regional manager') on.push('Region: ' + list(state.filterRegions));
+  if ((state.filterZones || []).length) on.push('Zone: ' + list(state.filterZones));
+  if ((state.filterReps || []).length) on.push('Rep: ' + list(state.filterReps));
+  if (state.arAsOn) on.push('Due date: ' + _arFmtDay(Date.parse(state.arAsOn + 'T00:00:00Z')));
+  var q = (state.arSearch || '').trim();
+  if (q) on.push('Search: “' + q + '”');
+  if (state.arChip === 'due') on.push('Due only');
+  if (state.arChip === 'nd') on.push('Not due only');
+  if (state.arChip === 'oa') on.push('On account only');
+  if ((state.arTypes || []).length) on.push('Document Type: ' + list(state.arTypes));
+  var gl = (state.filterGl || []).slice().sort().join('|'), glDef = AR_DEFAULT_GL.slice().sort().join('|');
+  if (gl !== glDef) on.push('GL Group: ' + ((state.filterGl || []).length ? (state.filterGl || []).length + ' selected' : 'All'));
+  if (!on.length) return '';
+  return '<div class="ar-filtered"><span class="ar-filtered-l">Filtered</span>'
+    + on.map(function(t){ return '<span class="ar-filtered-t">' + esc(t) + '</span>'; }).join('')
+    + '<button data-act="arPgClearAll" class="ar-filtered-x" title="Clear every filter on this page">✕ Clear all</button></div>';
 }
 
 function arPage(){
+  _arApplyAsOn();   // "Due date" projection (no-op when no date is picked)
   if (!arDataReady) {
-    if (!arDataLoading) fetchArData(function(){ render(); });
-    return '<div style="display:flex;align-items:center;justify-content:center;height:260px;gap:12px;">'
-      + '<div style="width:18px;height:18px;border:2.5px solid #1D5FCC;border-top-color:transparent;border-radius:50%;animation:spin 0.7s linear infinite;"></div>'
-      + '<div style="font-size:12px;color:#64748B;font-weight:600;">Loading accounts receivable…</div></div>';
+    if (!arDataLoading && !arDataError) fetchArData(function(){ render(); });
+    if (arDataError) {
+      return '<div id="ar-root" style="padding:40px 24px;"><div class="ar-state ar-state-err"><b>Couldn’t load Accounts Receivable</b><span>'+esc(arDataError)+'</span>'
+        +'<button data-act="arPgRetry" class="btnq ar-pill">Try again</button></div></div>';
+    }
+    return '<div id="ar-root" class="ar-loading" style="padding:16px 24px;"><div class="ar-sk-cards">'+[1,2,3,4].map(function(){ return '<div class="ar-sk-card"><div class="ar-sk" style="width:46%"></div><div class="ar-sk" style="width:64%;height:16px;margin-top:10px"></div></div>'; }).join('')+'</div>'
+      +'<div class="ar-sk-table">'+[70, 92, 56, 84, 64, 78].map(function(w){ return '<div class="ar-sk" style="width:'+w+'%"></div>'; }).join('')+'</div>'
+      +'<div class="ar-sk-note">Loading accounts receivable…</div></div>';
   }
-  if (arDataError) return '<div style="padding:40px 24px;text-align:center;color:#A3331C;font-size:12.5px;font-weight:600;">Couldn\'t load accounts receivable: ' + _arUaeEsc(arDataError)
-    + ' <button onclick="arReload()" style="margin-left:8px;border:1px solid #D8E1F0;background:#fff;border-radius:7px;padding:4px 10px;font-size:11px;font-weight:700;color:#1E3A66;cursor:pointer;">Retry</button></div>';
-  if (!arData.rows.length) return '<div style="padding:40px 24px;text-align:center;color:#8A9AB5;font-size:12.5px;font-weight:600;">No receivable data has been pushed yet. Run syncAR_UAE in the "SAR_UAE - Accounts Receivable" sheet.</div>';
+  if (!arRows.length) {
+    return '<div id="ar-root" style="padding:60px 24px;"><div class="ar-state">No receivable data has been pushed yet.</div></div>';
+  }
 
-  var G = _arUaeAgg(arData.rows), gd = { days: 0, n: 0 }, nc = 0;
-  Object.keys(arData.dso).forEach(function(c){ gd.days += arData.dso[c].days; gd.n += arData.dso[c].n; });
-  var seen = {}; arData.rows.forEach(function(r){ if (!seen[r.customer]) { seen[r.customer] = 1; nc++; } });
-  var pushed = arData.pushedAt ? new Date(arData.pushedAt) : null;
-  var pushedTxt = pushed && !isNaN(pushed) ? pushed.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  var M = _arModel();
+  window._arLastModel = M;
+  var G = M.grand, B = M.base || M.grand;   // G = what the table lists, B = full figures for the KPI cards
+  var overdue = _arOverdue(G), bOverdue = _arOverdue(B);
+  var C = AR_COLORS;
 
-  // Ageing mix bar: Not Due + overdue slabs (positive amounts only)
-  var parts = [{ label: 'Not Due', v: Math.max(G.nd, 0), c: '#22A06B' }].concat(AR_UAE_SLABS.map(function(s, i){ return { label: s.label + ' days', v: Math.max(G.slab[s.key], 0), c: AR_UAE_RAMP[i] }; }));
-  var tot = parts.reduce(function(x, p){ return x + p.v; }, 0) || 1;
-  var bar = '<div style="display:flex;height:12px;border-radius:999px;overflow:hidden;background:#EEF2F8;">'
-    + parts.map(function(p){ return p.v ? '<div title="' + p.label + ': ' + _arUaeMoneyShort(p.v).replace(/"/g, '') + ' (' + (p.v / tot * 100).toFixed(1) + '%)" style="width:' + (p.v / tot * 100) + '%;background:' + p.c + ';"></div>' : ''; }).join('') + '</div>'
-    + '<div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:7px;">' + parts.map(function(p){ return '<span style="display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:#5B6B85;font-weight:600;">'
-      + '<span style="width:8px;height:8px;border-radius:2px;background:' + p.c + ';"></span>' + p.label + ' <b style="color:#15233B;font-family:\'DM Mono\',monospace;font-weight:600;">' + (p.v / tot * 100).toFixed(0) + '%</b></span>'; }).join('') + '</div>';
+  var css = '<style>'
+    + '.arpg-row td{transition:background .12s;background:#FFFFFF;}'
+    // Customer column stays put when the table scrolls sideways on smaller screens
+    // (!important: the header cells carry an inline z-index:3, which would let the
+    // cells scrolling past paint over the corner and squash "Customer" / "Grand Total")
+    + '#ar-table-scroll tbody td:first-child{position:sticky;left:0;z-index:1;box-shadow:inset -1px 0 0 #C9D6E8,4px 0 6px -4px rgba(13,43,94,0.22);}'
+    + '#ar-table-scroll thead th.ar-corner{position:sticky;left:0;z-index:5 !important;box-shadow:inset -1px 0 0 #C9D6E8,4px 0 6px -4px rgba(13,43,94,0.22);}'
+    + '.arpg-row:nth-child(even) td{background:#FBFCFE;}'
+    + '.arpg-row:hover td{background:#EEF4FF !important;}'
+    + '.arpg-zone td{background:#F3F7FD;}'
+    + '.arpg-zone:hover td{background:#E8EFFB;}'
+    + '.arpg-zone td.ar-zdrill:hover{background:#D6E3F8 !important;text-decoration:underline;text-underline-offset:3px;}'
+    + '.arpg-th-sort:hover{color:#173E76 !important;}'
+    + '.arpg-row td.ar-celldrill:hover{background:#EEF4FF !important;text-decoration:underline;text-underline-offset:3px;}'
+    + '.ar-slab-tg{display:inline-block;cursor:pointer;border-radius:999px;padding:2px 9px;background:#fff;border:1px solid #D8E1F0;color:#2C4E82;font-size:10px;font-weight:800;letter-spacing:0.02em;text-transform:none;}'
+    + '.ar-slab-tg:hover{background:#EEF3FC;border-color:#B7C8EA;}'
+    + '#ar-table-scroll th,#ar-table-scroll td{border-right:1px solid #DDE5F0;}'
+    + '#ar-table-scroll th:last-child,#ar-table-scroll td:last-child{border-right:none;}'
+    + '#ar-table-scroll tbody td{border-bottom:1px solid #DDE5F0 !important;}'
+    + '#ar-table-scroll tbody tr.arpg-zone td{border-top:1px solid #C9D6E8;border-bottom:1px solid #C9D6E8 !important;}'
+    + '</style>';
 
-  return '<div style="padding:16px 24px 28px;">'
-    + '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">'
-      + '<div><div style="font-size:17px;font-weight:800;color:#0D2B5E;">Accounts Receivable</div>'
-      + '<div style="font-size:11px;color:#7C8DA6;font-weight:600;margin-top:2px;">As on ' + _arUaeEsc(arData.asOn || '—') + (pushedTxt ? ' · updated ' + pushedTxt : '')
-      + ' · figures in ' + (state.currency === 'USD' ? 'USD (AED ÷ ' + state.rate.toFixed(4).replace(/0+$/, '') + ')' : 'AED') + '</div></div>'
-      + '<div style="display:flex;gap:8px;align-items:center;">'
-        + '<input id="ar-search" type="search" placeholder="Search customer, invoice, branch…" value="' + _arUaeEsc(arState.search) + '" oninput="arSearchInput(this.value)" style="width:260px;border:1.5px solid #D8E1F0;border-radius:999px;padding:7px 14px;font-size:11.5px;outline:none;color:#15233B;" />'
-        + '<button onclick="arExpandAll()" style="border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:6px 12px;font-size:11px;font-weight:700;color:#1E3A66;cursor:pointer;white-space:nowrap;">' + (Object.keys(arState.open).length ? 'Collapse all' : 'Expand all') + '</button>'
-        + '<button onclick="arReload()" title="Reload" style="border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:6px 10px;font-size:11px;font-weight:700;color:#1E3A66;cursor:pointer;">↻</button>'
-      + '</div></div>'
-    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">'
-      + _arUaeKpi('Net Outstanding', _arUaeMoneyShort(G.net), nc + ' customers · ' + G.inv + ' invoices')
-      + _arUaeKpi('Overdue', _arUaeMoneyShort(G.due), ((G.due + G.nd) ? (G.due / (G.due + G.nd) * 100).toFixed(0) : 0) + '% of invoice outstanding', '#8E1F1B')
-      + _arUaeKpi('Not Due', _arUaeMoneyShort(G.nd), '', '#0F7048')
-      + _arUaeKpi('On Account', _arUaeMoneyShort(G.oa), 'unapplied receipts / credits', '#7A510E')
-      + _arUaeKpi('Avg DSO', gd.n ? Math.round(gd.days / gd.n) + ' days' : '–', gd.n ? gd.n + ' invoices, paid ones included' : '')
-    + '</div>'
-    + '<div style="background:#FFFFFF;border:1px solid #E3EAF4;border-radius:12px;padding:12px 14px;margin-bottom:12px;">'
-      + '<div style="font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#7C8DA6;margin-bottom:8px;">Ageing of invoices (overdue days)</div>' + bar
-    + '</div>'
-    + '<div id="ar-table-wrap">' + _arUaeTable() + '</div>'
+  // Same KPI card as the other pages
+  // Slim KPI strip: label + one-line number + one-line note (full text on hover)
+  function card(label, value, tint, sub, tip, chipKey){
+    var click = chipKey !== undefined ? ' data-act="arPgChip" data-val="'+chipKey+'" role="button" tabindex="0"' : '';
+    var on = chipKey && state.arChip === chipKey;
+    if (chipKey) tip = (tip || '') + (on ? ' · click again to show everyone' : ' · click to list only these customers');
+    return '<div class="kpi-card'+(chipKey !== undefined ? ' ar-kpi-click' : '')+(on ? ' on' : '')+'"'+click+' title="'+esc(tip || '')+'" style="--tint:'+tint+';position:relative;overflow:hidden;background:rgba(255,255,255,0.72);border:1px solid #E3EAF4;border-radius:12px;padding:8px 12px 7px;min-width:0;">'
+      +'<div style="position:absolute;top:0;left:0;right:0;height:3px;background:'+tint+';"></div>'
+      +'<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0;">'
+      +  '<div style="font-size:8.5px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#5B7298;white-space:nowrap;">'+label+'</div>'
+      +  (sub ? '<div style="font-size:10px;color:#8A9AB5;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+sub+'</div>' : '')
+      +'</div>'
+      +'<div style="font-family:\'DM Mono\',monospace;font-size:17px;font-weight:600;color:#15233B;white-space:nowrap;margin-top:3px;">'+value+'</div>'
+      +'</div>';
+  }
+  // Net Outstanding takes Total Outstanding's place (same as the table's first number column)
+  // 4 across on a normal screen; 2 × 2 when narrow so numbers never get cut off
+  var kpis = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:14px;">'
+    + card('Net Outstanding', _arAmt(B.total - B.oa), '#0D7C6B', B.inv.toLocaleString('en-US')+' invoices', 'Outstanding due + not due − on account', '')
+    + card('Overdue', _arAmt(bOverdue), '#D9534F', B.total ? Math.round(bOverdue / B.total * 100)+'% of outstanding' : '', 'Sum of all ageing slabs', 'due')
+    + card('Not Due', _arAmt(B.nd), '#15875A', 'within credit days', 'Invoices still within their credit days', 'nd')
+    + card('On Account', _arAmt(-B.oa), '#946312', 'not yet adjusted', 'Received but not matched to an invoice (lines with no Transaction No.)', 'oa')
+    + '</div>';
+
+  var allOpen = M.zones.length > 0 && M.zones.every(function(Z){ return _arZoneIsOpen(Z.name, M); });
+  // One toolbar row: title + as-on date | search · GL Group · Expand all · slabs (admin, icon)
+  var pill = 'border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer;white-space:nowrap;';
+  var header = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">'
+    +'<div style="display:flex;align-items:baseline;gap:8px;white-space:nowrap;">'
+    +  '<div style="font-size:15px;font-weight:800;color:#15233B;letter-spacing:-0.01em;">Accounts Receivable</div>'
+    +  (arMeta && arMeta.asOn ? '<div style="font-size:11px;font-weight:700;color:#2C4E82;">as on '+esc(arMeta.asOn)+'</div>' : '')
+    +'</div>'
+    +'<div style="flex:1;"></div>'
+    + _arAsOnBar()
+    +'</div>'
+    // second row (as on the Finance Pendency AR page): search · Due only | Document Type · GL Group · slabs · Expand all
+    +'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">'
+    +'<div class="ar-search-box" style="display:flex;align-items:center;gap:6px;background:#fff;border:1.5px solid #D8E1F0;border-radius:999px;padding:0 12px;width:260px;min-width:150px;flex-shrink:1;">'
+      +'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8A9AB5" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>'
+      +'<input type="text" id="ar-search" placeholder="Search customer…" value="'+esc(state.arSearch || '')+'" autocomplete="off" style="border:none;background:transparent;outline:none;font-size:12.5px;color:#15233B;width:100%;"/>'
+    +'</div>'
+    +'<button data-act="arPgChip" data-val="due" class="btnq ar-chip'+(state.arChip === 'due' ? ' on' : '')+'" title="List only customers with overdue invoices">'+(state.arChip === 'due' ? '✓ ' : '')+'Due only</button>'
+    +'<div style="flex:1;"></div>'
+    + _arTypeDropdown()
+    + _arGlDropdown()
+    +(_arCanEditBuckets() ? '<button data-act="arPgBucketOpen" class="btnq" title="Ageing slabs — set the overdue day buckets for everyone" style="'+pill+'width:32px;height:32px;padding:0;display:flex;align-items:center;justify-content:center;">'
+      +'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>' : '')
+    +'<button data-act="arPgExpandAll" data-val="'+(allOpen ? '0' : '1')+'" class="btnq" style="'+pill+'padding:7px 13px;">'+(allOpen ? 'Collapse all' : 'Expand all')+'</button>'
+    +'</div>' + _arFilteredLine();
+
+  var cols = [
+    { key:'name',  label:'Customer', left:true },
+    { key:'net', label:'Net Outstanding' },
+  ].concat(_arSlabsOpen() ? AR_BUCKETS.map(function(b){ return { key:b.key, label:b.label }; }) : [], [
+    { key:'due', label:'Outstanding Due' },
+    { key:'nd',  label:'Not Due' },
+    { key:'oa',  label:'On Account' },
+    { key:'cd',  label:'Credit Days', noSort:true },
+    { key:'dso', label:'Avg DSO (days)' }
+  ]);
+  // Three sticky header rows with fixed heights: band (26px), column names (36px), Grand Total
+  var thBase = 'position:sticky;z-index:3;font-size:10.5px;font-weight:800;letter-spacing:0.02em;padding:0 9px;white-space:nowrap;box-sizing:border-box;';
+  var sk = (state.arSort && state.arSort.key) || 'net', sd = (state.arSort && state.arSort.dir) || -1;
+  var head = '<thead><tr>'
+    + '<th class="ar-corner" style="'+thBase+'top:0;height:26px;background:#F1F5FB;border-bottom:1px solid #E3EAF4;"></th>'
+    + '<th style="'+thBase+'top:0;height:26px;background:#F1F5FB;border-bottom:1px solid #E3EAF4;"></th>'
+    // Ageing slabs fold away behind a toggle; Outstanding Due always shows their sum
+    + (_arSlabsOpen()
+        ? '<th colspan="'+AR_BUCKETS.length+'" style="'+thBase+'top:0;height:26px;text-align:center;background:linear-gradient(90deg,'+C[AR_BUCKETS[0].key].bg+','+C[AR_BUCKETS[AR_BUCKETS.length - 1].key].bg+');color:'+C[AR_BUCKETS[AR_BUCKETS.length - 1].key].fg+';border-bottom:1px solid #F0C9C3;letter-spacing:0.08em;text-transform:uppercase;font-size:9.5px;">'
+          + '<div class="ar-band"><span data-act="arPgSlabsToggle" class="ar-slab-tg" title="Hide the ageing slab columns">◂ Hide</span><span>Overdue · days past due date</span></div></th>'
+          + '<th style="'+thBase+'top:0;height:26px;background:#F1F5FB;border-bottom:1px solid #E3EAF4;"></th>'
+        : '<th style="'+thBase+'top:0;height:26px;text-align:right;background:#F1F5FB;border-bottom:1px solid #E3EAF4;">'
+          + '<span data-act="arPgSlabsToggle" class="ar-slab-tg" title="Show the '+AR_BUCKETS.length+' ageing slab columns">Ageing ▸</span></th>')
+    + '<th colspan="4" style="'+thBase+'top:0;height:26px;background:#F1F5FB;border-bottom:1px solid #E3EAF4;"></th></tr><tr>'
+    + cols.map(function(c){
+        var arrow = (!c.noSort && sk === c.key) ? (sd < 0 ? ' ▾' : ' ▴') : '';
+        var tint = C[c.key];
+        return '<th '+(c.noSort ? '' : 'data-act="arPgSort" data-val="'+c.key+'" class="arpg-th-sort'+(c.key === 'name' ? ' ar-corner' : '')+'" ')
+          +'style="'+thBase+'top:26px;height:36px;white-space:normal;line-height:1.15;text-align:'+(c.left ? 'left' : 'right')+';'+(c.noSort ? '' : 'cursor:pointer;')+(_arSepAfter(c.key) ? AR_GROUP_SEP : '')
+          +'background:'+(tint ? tint.bg : '#F1F5FB')+';color:'+(tint ? tint.fg : '#3C5275')+';border-bottom:2px solid '+(tint ? tint.fg : '#C9D6E8')+';">'+c.label+arrow+'</th>';
+      }).join('')
+    + '</tr>'
+    // Grand Total stays visible while scrolling
+    + '<tr>' + '<th class="ar-corner" style="'+thBase+'top:62px;height:38px;text-align:left;background:#E4ECF8;color:#0D2B5E;font-size:12.5px;border-bottom:1px solid #C9D6E8;">'+(state.arChip ? 'Total shown' : 'Grand Total')+' <span style="font-weight:600;color:#6B82A0;font-size:11px;">· '+M.customers.toLocaleString('en-US')+' customers</span></th>'
+    + _arCells(G, 'th', 'position:sticky;z-index:3;top:62px;height:38px;padding:0 9px;box-sizing:border-box;white-space:nowrap;font-family:\'DM Mono\',monospace;font-size:12px;background:#E4ECF8;border-bottom:1px solid #C9D6E8;font-weight:700;')
+    + '<th style="'+thBase+'top:62px;height:38px;background:#E4ECF8;border-bottom:1px solid #C9D6E8;'+AR_GROUP_SEP+'"></th>'
+    + '<th style="'+thBase+'top:62px;height:38px;background:#E4ECF8;border-bottom:1px solid #C9D6E8;text-align:right;font-family:\'DM Mono\',monospace;font-size:12px;color:#0D2B5E;">'+_arDsoTxt(G)+'</th></tr>'
+    + '</thead>';
+
+  var td = 'padding:7px 9px;border-bottom:1px solid #EEF2F8;text-align:right;font-family:\'DM Mono\',monospace;font-size:12px;white-space:nowrap;';
+  var custIndex = [];
+  var body = '<tbody>';
+  M.zones.forEach(function(Z){
+    var open = _arZoneIsOpen(Z.name, M);
+    body += '<tr data-act="arPgZone" data-val="'+esc(Z.name)+'" class="arpg-zone" style="cursor:pointer;">'
+      + '<td style="'+td+'text-align:left;font-family:Inter,sans-serif;font-weight:700;color:#173E76;font-size:13px;border-left:3px solid #2C4E82;padding-left:10px;">'
+      + '<span style="display:inline-block;width:14px;color:#6488D6;">'+(open ? '▾' : '▸')+'</span>'+esc(Z.name)
+      + ' <span title="'+Z.custList.length+' customer'+(Z.custList.length === 1 ? '' : 's')+'" style="font-weight:600;color:#8A9AB5;font-size:11px;margin-left:4px;">'+Z.custList.length+'</span></td>'
+      + _arCells(Z.agg, 'td', td + 'font-weight:700;', ' data-act="arPgZoneDrill" data-val="'+esc(Z.name)+'" class="ar-zdrill" title="See all invoices in '+esc(Z.name)+'"',
+          function(k, lbl){ return ' data-act="arPgZoneDrill" data-val="'+esc(Z.name)+'" data-col="'+k+'" class="ar-zdrill" title="See '+esc(lbl)+' in '+esc(Z.name)+'"'; }) + '<td style="'+td+AR_GROUP_SEP+'"></td>'
+      + '<td style="'+td+'font-weight:700;color:#173E76;">'+_arDsoTxt(Z.agg)+'</td></tr>';
+    if (!open) return;
+    Z.custList.forEach(function(Cu){
+      var i = custIndex.length; custIndex.push({ zone:Z.name, customer:Cu.name });
+      body += '<tr data-act="arPgCust" data-val="'+i+'" class="arpg-row drill-row" style="cursor:pointer;">'
+        + '<td style="'+td+'text-align:left;font-family:Inter,sans-serif;padding-left:30px;min-width:220px;max-width:300px;white-space:normal;">'
+        +   '<div style="font-size:12.5px;font-weight:600;color:#15233B;">'+esc(Cu.name)+'</div>'
+        +   (Cu.repList.length ? '<div title="'+esc(Cu.repList.join(', '))+'" style="font-size:10.5px;color:#8A9AB5;font-weight:600;margin-top:2px;">'+esc(Cu.repList.slice(0, 2).join(', '))+(Cu.repList.length > 2 ? ' +'+(Cu.repList.length - 2)+' more' : '')+'</div>' : '')
+        + '</td>'
+        + _arCells(Cu.agg, 'td', td, '', function(k, lbl){ return ' data-act="arPgCust" data-val="'+i+'" data-col="'+k+'" class="ar-celldrill" title="See '+esc(lbl)+' for '+esc(Cu.name)+'"'; })
+        + '<td style="'+td+'color:#3C5275;'+AR_GROUP_SEP+'">'+(Cu.creditDays !== null ? esc(Cu.creditDays) : '–')+'</td>'
+        + '<td style="'+td+'color:#15233B;">'+_arDsoTxt(Cu.agg)+'</td></tr>';
+    });
+  });
+  body += '</tbody>';
+  window._arCustIndex = custIndex;
+
+  var table = M.rowCount
+    ? '<div id="ar-table-scroll" style="flex:0 1 auto;min-height:0;background:#fff;border:1px solid #E3EAF4;border-radius:14px;overflow:auto;box-shadow:0 1px 2px rgba(13,43,94,0.05);">'
+      + '<table style="width:100%;border-collapse:separate;border-spacing:0;">'+head+body+'</table></div>'
+    : '<div style="flex:1;display:flex;align-items:center;justify-content:center;background:#fff;border:1px solid #E3EAF4;border-radius:14px;"><div class="ar-state">'
+      + (state.arChip === 'due' ? 'No overdue customers for these filters.' : state.arChip === 'nd' ? 'No customers with amounts still within credit days for these filters.'
+        : state.arChip === 'oa' ? 'No customers with unadjusted on-account money for these filters.' : 'No outstanding for the current filters' + (state.arSearch ? ' and search' : '') + '.')
+      + '</div></div>';
+
+  return css + '<div id="ar-root" style="height:100%;display:flex;flex-direction:column;padding:16px 24px 18px;box-sizing:border-box;">' + header + kpis + table + '</div>' + _arBucketModal();
+}
+
+// GL Group Name filter on the page header (state.filterGl; empty = all)
+function _arGlDropdown(){
+  if (!_arGlGroups().some(Boolean)) return '';   // UAE sheet: no GL Group Name column
+  var sel = state.filterGl || [], open = !!state.arGlOpen;
+  var label = sel.length === 0 ? 'All' : sel.length === 1 ? (sel[0] || '(blank)') : sel.length + ' selected';
+  var html = '<div style="position:relative;">'
+    + '<button data-act="arPgGlToggle" class="btnq" title="Filter by GL Group Name" style="display:flex;align-items:center;gap:6px;border:1.5px solid '+(open ? BRAND_A1 : (sel.length ? '#B7C8EA' : '#D8E1F0'))+';background:'+(sel.length ? '#EEF3FC' : '#fff')+';border-radius:999px;padding:7px 13px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer;white-space:nowrap;">'
+    +   'GL Group: <span style="color:#173E76;">'+esc(label)+'</span>'
+    +   '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="transform:rotate('+(open ? 180 : 0)+'deg);transition:transform .15s;"><path d="M6 9l6 6 6-6"/></svg>'
+    + '</button>';
+  if (open) {
+    var row = function(text, on, act, val){
+      return '<div data-act="'+act+'" data-val="'+esc(val)+'" style="display:flex;align-items:center;gap:9px;padding:7px 10px;cursor:pointer;border-radius:7px;" onmouseenter="this.style.background=\'#F4F7FC\'" onmouseleave="this.style.background=\'transparent\'">'
+        + '<span style="width:16px;height:16px;border-radius:4px;border:1.5px solid '+(on ? BRAND_A1 : '#C5D0E0')+';background:'+(on ? BRAND_A1 : '#fff')+';display:flex;align-items:center;justify-content:center;flex-shrink:0;">'
+        +   (on ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : '')
+        + '</span><span style="font-size:12.5px;color:#374151;font-weight:'+(on ? 600 : 500)+';white-space:nowrap;">'+esc(text)+'</span></div>';
+    };
+    html += '<div data-act="arPgGlClose" style="position:fixed;inset:0;z-index:940;"></div>'
+      + '<div style="position:absolute;top:calc(100% + 6px);right:0;min-width:220px;max-height:320px;overflow:auto;background:#fff;border-radius:12px;box-shadow:0 12px 36px rgba(13,43,94,0.2),0 0 0 1px rgba(13,43,94,0.07);z-index:941;padding:6px;">'
+      +   row('All GL Groups', sel.length === 0, 'arPgGlAll', '')
+      +   _arGlGroups().map(function(g){ return row(g || '(blank)', sel.indexOf(g) > -1, 'arPgGlPick', g); }).join('')
+      + '</div>';
+  }
+  return html + '</div>';
+}
+
+// Document Type filter on the page header (state.arTypes; empty = all). Lines with no Type
+// still count under "All Types"; they just don't get an option of their own.
+function _arTypeDropdown(){
+  if (!arRows || !arRows.length) return '';
+  var sel = state.arTypes || [], seen = {};
+  _arVisibleRows(arRows, false, true).forEach(function(r){ _arTypes(r).forEach(function(t){ if (t) seen[t] = 1; }); });
+  sel.forEach(function(t){ seen[t] = 1; });
+  var types = Object.keys(seen).sort(function(a, b){ return a.localeCompare(b); });
+  return _arTopDrop('ty', 'Document Type', 'All Types', sel,
+    types.map(function(t){ return { label: t, val: t, on: sel.indexOf(t) > -1 }; }),
+    { right: true, search: types.length > 8 });
+}
+
+// AR top-bar filters (in place of the Filters button): LOB · Region · Zone · Rep dropdowns.
+// LOB is the AR page's own (state.arLobs; empty = all, with each LOB's net outstanding);
+// Region / Zone / Rep are the same selections as the rest of the dashboard.
+var AR_LOB_ORDER = ['SEA EXPORT','SEA IMPORT','ISOTANK EXPORT','ISOTANK IMPORT','AIR EXPORT','AIR IMPORT','GENERAL'];
+var AR_LOB_LABELS = {'SEA EXPORT':'Sea Export','SEA IMPORT':'Sea Import','ISOTANK EXPORT':'ISO Tank Export','ISOTANK IMPORT':'ISO Tank Import','AIR EXPORT':'Air Export','AIR IMPORT':'Air Import','GENERAL':'General'};
+function _arRole(){ return currentUser ? (currentUser.role || '').toLowerCase().trim() : ''; }
+// One dropdown pill + its menu; items = [{ label, val, on, amt? }]
+function _arTopDrop(key, title, allLabel, sel, items, opts){
+  opts = opts || {};
+  var open = state.arTopOpen === key;
+  var label = sel.length === 0 ? 'All' : sel.length === 1 ? (opts.short ? opts.short(sel[0]) : sel[0]) : sel.length + ' selected';
+  var html = '<div style="position:relative;flex-shrink:0;">'
+    + '<button data-act="arPgTopToggle" data-val="'+key+'" class="btnq" title="Filter by '+title+'" style="display:flex;align-items:center;gap:6px;border:1.5px solid '+(open ? BRAND_A1 : (sel.length ? '#B7C8EA' : '#D8E1F0'))+';background:'+(sel.length ? '#EEF3FC' : '#fff')+';border-radius:999px;padding:7px 13px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer;white-space:nowrap;">'
+    +   title+': <span style="color:#173E76;">'+esc(label)+'</span>'
+    +   '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="transform:rotate('+(open ? 180 : 0)+'deg);transition:transform .15s;"><path d="M6 9l6 6 6-6"/></svg>'
+    + '</button>';
+  if (open) {
+    var row = function(text, on, act, val, amt){
+      return '<div data-act="'+act+'" data-val="'+esc(val)+'" data-search="'+esc(String(text).toLowerCase())+'" class="ar-top-row" style="display:flex;align-items:center;gap:9px;padding:7px 10px;cursor:pointer;border-radius:7px;" onmouseenter="this.style.background=\'#F4F7FC\'" onmouseleave="this.style.background=\'transparent\'">'
+        + '<span style="width:16px;height:16px;border-radius:4px;border:1.5px solid '+(on ? BRAND_A1 : '#C5D0E0')+';background:'+(on ? BRAND_A1 : '#fff')+';display:flex;align-items:center;justify-content:center;flex-shrink:0;">'
+        +   (on ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : '')
+        + '</span><span style="flex:1;font-size:12.5px;color:#374151;font-weight:'+(on ? 600 : 500)+';white-space:nowrap;">'+esc(text)+'</span>'
+        + (amt !== undefined ? '<span style="font-family:\'DM Mono\',monospace;font-size:11.5px;font-weight:600;color:'+(amt < 0 ? '#0F7048' : '#15233B')+';white-space:nowrap;margin-left:14px;">'+_arCur(amt)+'</span>' : '')
+        + '</div>';
+    };
+    html += '<div data-act="arPgTopClose" style="position:fixed;inset:0;z-index:940;"></div>'
+      + '<div style="position:absolute;top:calc(100% + 6px);'+(opts.right ? 'right' : 'left')+':0;min-width:'+(opts.amt !== undefined ? 250 : 200)+'px;background:#fff;border-radius:12px;box-shadow:0 12px 36px rgba(13,43,94,0.2),0 0 0 1px rgba(13,43,94,0.07);z-index:941;padding:6px;">'
+      +   (opts.search ? '<div style="display:flex;align-items:center;gap:7px;border:1.5px solid #E3E9F2;border-radius:7px;padding:6px 10px;margin-bottom:6px;">'
+            + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#9AAFC8" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>'
+            + '<input type="text" placeholder="Search…" autocomplete="off" oninput="_arTopSearch(this)" style="border:none;outline:none;font-size:12.5px;color:#374151;flex:1;min-width:0;background:transparent;"/></div>' : '')
+      +   '<div style="max-height:320px;overflow:auto;">'
+      +     row(allLabel, sel.length === 0, 'arPgTopAll', key, opts.amt)
+      +     items.map(function(it){ return row(it.label, it.on, 'arPgTopPick', key + '|' + it.val, it.amt); }).join('')
+      +   '</div></div>';
+  }
+  return html + '</div>';
+}
+function _arTopSearch(inp){
+  var q = inp.value.toLowerCase().trim();
+  var box = inp.parentElement.nextElementSibling;
+  box.querySelectorAll('.ar-top-row').forEach(function(r){
+    var all = r.getAttribute('data-act') === 'arPgTopAll';
+    r.style.display = all ? (q ? 'none' : 'flex') : (!q || (window.fpMatch ? window.fpMatch(r.getAttribute('data-search') || '', q) : (r.getAttribute('data-search') || '').indexOf(q) > -1) ? 'flex' : 'none');
+  });
+}
+function _arTopFilters(){
+  if (!arDataReady || !arRows || !arRows.length) return '';
+  var role = _arRole(), scope = _arScope(), regionMap = window._zoneRegionMap || {};
+  var fr = state.filterRegions || [], fz = state.filterZones || [], frep = state.filterReps || [], flob = state.arLobs || [];
+  var inScope = arRows.filter(function(r){
+    if (!scope) return true;
+    if (scope.reps && scope.reps.indexOf(normalizeName(r.sp)) === -1) return false;
+    if (scope.zones && scope.zones.indexOf(r.z) === -1) return false;
+    return true;
+  });
+  var regionOf = function(z){ return z === 'Cross Sales' ? 'Cross Sales' : (regionMap[z] || ''); };
+  var out = '';
+
+  // LOB, with each LOB's net outstanding under the other filters
+  var net = {}, all = 0;
+  _arVisibleRows(arRows, true).forEach(function(r){ net[r.lob] = (net[r.lob] || 0) + r.o; all += r.o; });
+  var lobs = AR_LOB_ORDER.filter(function(k){ return net[k] !== undefined || flob.indexOf(k) > -1; })
+    .concat(Object.keys(net).filter(function(k){ return k && k !== '\u2014' && AR_LOB_ORDER.indexOf(k) === -1; }).sort());
+  if (lobs.length) out += _arTopDrop('lob', 'LOB', 'All LOBs', flob,
+    lobs.map(function(k){ return { label: AR_LOB_LABELS[k] || k, val: k, on: flob.indexOf(k) > -1, amt: net[k] || 0 }; }),
+    { amt: all, short: function(k){ return AR_LOB_LABELS[k] || k; } });
+
+  if (false) {   // UAE: no Region / Zone / Rep on AR lines
+    if (role !== 'zonal manager') {
+      // Region: from the zone → region map (+ Cross Sales); a Regional Manager only gets their own
+      var regs = {};
+      Object.keys(regionMap).forEach(function(z){ if (regionMap[z]) regs[regionMap[z]] = 1; });
+      var regList = Object.keys(regs).sort().concat(['Cross Sales']);
+      if (role === 'regional manager') {
+        var mine = (currentUser.region || '').split(',').map(function(x){ return x.trim(); }).filter(Boolean);
+        if (mine.length) regList = regList.filter(function(r){ return mine.indexOf(r) > -1; });
+      }
+      out += _arTopDrop('region', 'Region', 'All Regions', fr,
+        regList.map(function(r){ return { label: r, val: r, on: fr.indexOf(r) > -1 }; }));
+      // Zone: zones with AR rows, narrowed to the ticked regions
+      var zs = {};
+      inScope.forEach(function(r){ if (r.z && (!fr.length || fr.indexOf(regionOf(r.z)) > -1)) zs[r.z] = 1; });
+      fz.forEach(function(z){ zs[z] = 1; });
+      out += _arTopDrop('zone', 'Zone', 'All Zones', fz,
+        sortZones(Object.keys(zs)).map(function(z){ return { label: z, val: z, on: fz.indexOf(z) > -1 }; }));
+    }
+    // Rep: reps with AR rows in the chosen zones / regions
+    var reps = {};
+    inScope.forEach(function(r){
+      if (!r.sp) return;
+      if (fz.length ? fz.indexOf(r.z) === -1 : (fr.length && fr.indexOf(regionOf(r.z)) === -1)) return;
+      reps[r.sp] = 1;
+    });
+    frep.forEach(function(n){ reps[n] = 1; });
+    var frepN = frep.map(normalizeName);
+    out += _arTopDrop('rep', 'Rep', 'All Reps', frep,
+      Object.keys(reps).sort(function(a, b){ return a.localeCompare(b); }).map(function(n){ return { label: n, val: n, on: frepN.indexOf(normalizeName(n)) > -1 }; }),
+      { search: true });
+  }
+  if (flob.length) {
+    out += '<button data-act="arPgTopReset" class="btnq" title="Clear LOB, Region, Zone and Rep" style="flex-shrink:0;background:none;border:none;color:#94A3B8;font-size:11.5px;font-weight:700;cursor:pointer;padding:6px 4px;white-space:nowrap;">Clear</button>';
+  }
+  return '<div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">' + out + '</div>';
+}
+
+// Admin: set the overdue slabs (applies to everyone)
+var AR_SLAB_NAMES = ['First','Second','Third','Fourth','Fifth','Sixth','Seventh','Eighth','Ninth'];
+// '' when the ticked slabs make valid buckets, else what to fix
+function _arSlabProblem(slabs){
+  var on = slabs.filter(function(x){ return x.on; });
+  if (!on.length) return 'Tick at least one slab';
+  for (var i = 0; i < slabs.length; i++) {
+    if (!slabs[i].on) continue;
+    var d = Number(slabs[i].d);
+    if (!(d >= 1 && d <= 3650 && d === Math.floor(d))) return AR_SLAB_NAMES[i] + ' slab needs whole days between 1 and 3650';
+  }
+  var e = _arSlabEdges(slabs);
+  for (var j = 1; j < e.length; j++) if (e[j] <= e[j - 1]) return 'Each ticked slab must have more days than the one above it';
+  return '';
+}
+function _arBucketPreview(slabs){
+  var bad = _arSlabProblem(slabs);
+  if (bad) return '<span style="color:#B83A2B;font-weight:700;">'+esc(bad)+'</span>';
+  return _arBucketList(_arSlabEdges(slabs)).map(function(b){
+    return '<span style="display:inline-block;margin:0 4px 4px 0;border-radius:999px;padding:3px 10px;font-weight:700;color:'+b.color[0]+';background:'+b.color[1]+';">'+b.label+'</span>';
+  }).join('');
+}
+function _arBucketModal(){
+  var m = state.arBucketEdit;
+  if (!m) return '';
+  var by = arMeta && arMeta.buckets && arMeta.buckets.updatedBy;
+  var btn = 'border-radius:999px;padding:8px 15px;font-size:11.5px;font-weight:700;cursor:pointer;';
+  var rows = m.slabs.map(function(x, i){
+    return '<label style="display:flex;align-items:center;gap:10px;padding:5px 0;cursor:pointer;">'
+      + '<input type="checkbox" data-slab-on="'+i+'"'+(x.on ? ' checked' : '')+' style="width:16px;height:16px;accent-color:#2C6BD6;cursor:pointer;"/>'
+      + '<span style="flex:1;font-size:12.5px;font-weight:600;color:#15233B;">'+AR_SLAB_NAMES[i]+' Slab</span>'
+      + '<input type="number" min="1" max="3650" step="1" data-slab-days="'+i+'" value="'+(x.d || 0)+'"'+(x.on ? '' : ' disabled')
+      +   ' style="width:84px;box-sizing:border-box;text-align:right;border:1.5px solid #D8E1F0;border-radius:8px;padding:5px 8px;font-size:12.5px;font-family:\'DM Mono\',monospace;color:#15233B;outline:none;background:'+(x.on ? '#fff' : '#F1F4F8')+';"/>'
+      + '<span style="width:30px;font-size:12px;color:#6B82A0;font-weight:600;">days</span>'
+      + '</label>';
+  }).join('');
+  return '<div data-act="arPgBucketClose" style="position:fixed;inset:0;background:rgba(13,43,94,0.28);z-index:950;"></div>'
+    + '<div style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(420px,92vw);max-height:92vh;overflow:auto;box-sizing:border-box;background:#fff;border-radius:16px;box-shadow:0 18px 50px rgba(13,43,94,0.25);z-index:951;padding:18px 22px;">'
+    +   '<div style="font-size:15px;font-weight:800;color:#15233B;">Ageing slabs</div>'
+    +   '<div style="font-size:11.5px;color:#6B82A0;font-weight:600;margin-top:3px;line-height:1.45;">Tick the slabs to use and set where each ends, in overdue days. 15 and 30 give 0-15 and 15-30. Applies to everyone.</div>'
+    +   '<div style="margin-top:10px;border-top:1px solid #EEF2F8;border-bottom:1px solid #EEF2F8;padding:4px 0;">'+rows+'</div>'
+    +   '<div style="margin-top:10px;font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:#8A9AB5;">Dashboard buckets</div>'
+    +   '<div id="ar-bucket-preview" style="margin-top:6px;font-size:11px;min-height:24px;">'+_arBucketPreview(m.slabs)+'</div>'
+    +   (m.error ? '<div style="margin-top:6px;font-size:11.5px;color:#B83A2B;font-weight:700;">'+esc(m.error)+'</div>' : '')
+    +   (by ? '<div style="margin-top:6px;font-size:10.5px;color:#8A9AB5;font-weight:600;">Last set by '+esc(by)+'</div>' : '')
+    +   '<div style="display:flex;gap:8px;margin-top:14px;align-items:center;">'
+    +     '<button data-act="arPgBucketReset" class="btnq" style="'+btn+'border:1.5px solid #D8E1F0;background:#fff;color:#6B82A0;"'+(m.saving ? ' disabled' : '')+'>Reset to default</button>'
+    +     '<div style="flex:1;"></div>'
+    +     '<button data-act="arPgBucketClose" class="btnq" style="'+btn+'border:1.5px solid #D8E1F0;background:#fff;color:#2C4E82;">Cancel</button>'
+    +     '<button data-act="arPgBucketSave" class="btnq" style="'+btn+'border:none;background:linear-gradient(135deg,'+BRAND_A1+','+BRAND_A2+');color:#fff;"'+(m.saving ? ' disabled' : '')+'>'+(m.saving ? 'Saving…' : 'Save for everyone')+'</button>'
+    +   '</div>'
+    + '</div>';
+}
+function _arSaveBuckets(slabs){
+  var m = state.arBucketEdit;
+  if (!m) return;
+  var edges = _arSlabEdges(slabs);
+  m.saving = true; m.error = ''; _arRerenderMain(false);
+  fetch('/api/ar?action=arBuckets', { method:'POST', headers:{ 'Content-Type':'application/json' },
+    body: JSON.stringify({ action:'arBuckets', edges:edges, slabs:slabs, by:(currentUser && (currentUser.name || currentUser.email)) || '' }) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d || !d.success) throw new Error((d && d.error) || 'Could not save');
+      _arSetBuckets(d.buckets.edges);
+      if (arMeta) arMeta.buckets = d.buckets;
+      if (state.arSort && /^b\d+$/.test(state.arSort.key)) state.arSort = null;
+      state.arBucketEdit = null;
+    })
+    .catch(function(e){ if (state.arBucketEdit) { state.arBucketEdit.saving = false; state.arBucketEdit.error = e.message || String(e); } })
+    .finally(function(){ _arRerenderMain(false); });
+}
+// Slab edits update state + preview in place (no re-render, so typing keeps focus)
+function _arSlabInput(ev){
+  var t = ev.target, m = state.arBucketEdit;
+  if (!t || !m || !t.hasAttribute) return;
+  if (t.hasAttribute('data-slab-on')) {
+    var i = +t.getAttribute('data-slab-on');
+    m.slabs[i].on = t.checked;
+    var box = document.querySelector('[data-slab-days="'+i+'"]');
+    if (box) {
+      box.disabled = !t.checked; box.style.background = t.checked ? '#fff' : '#F1F4F8';
+      if (t.checked && !(Number(box.value) > 0)) { box.value = ''; box.focus(); }
+    }
+  } else if (t.hasAttribute('data-slab-days')) {
+    m.slabs[+t.getAttribute('data-slab-days')].d = t.value === '' ? 0 : Number(t.value);
+  } else return;
+  m.error = '';
+  var pv = document.getElementById('ar-bucket-preview');
+  if (pv) pv.innerHTML = _arBucketPreview(m.slabs);
+}
+document.addEventListener('input', _arSlabInput, true);
+document.addEventListener('change', _arSlabInput, true);
+
+// Amount cells shared by the Grand Total, zone and customer rows
+// Table amount in one consistent format; under 1,000 shows whole units (no paise / cents)
+function _arAmt(v){
+  var usd = state.currency === 'USD';
+  var val = usd ? v / state.rate : v, a = Math.abs(val), n, u = '';
+  // AED and USD alike: k / Mn (the UAE dashboard's units)
+  if (a >= 1e6) { n = (a / 1e6).toFixed(2); u = 'Mn'; }
+  else if (a >= 1e3) { n = (a / 1e3).toFixed(1); u = 'k'; }
+  else n = Math.round(a).toLocaleString('en-US');
+  var out = (usd ? '$' : 'AED ') + n + (u ? (u === 'k' ? '' : ' ') + u : '');
+  return val < 0 ? '(' + out + ')' : out;
+}
+// cellAttr(key, label): attributes for an amount cell's own drill-down, showing only that
+// column's lines (key: a slab 'b1'…, 'due', 'nd' or 'oa'); Net Outstanding and empty cells use attr
+function _arCells(a, tag, style, attr, cellAttr){
+  attr = attr || '';
+  function at(key, v, label){ return v && cellAttr ? cellAttr(key, label) : attr; }
+  var C = AR_COLORS;
+  function amt(v, color){ return v ? '<span style="color:'+(color || '#15233B')+';">'+_arAmt(v)+'</span>' : '<span style="color:#D5DCE6;">–</span>'; }
+  var net = a.total - a.oa;
+  var sep = AR_GROUP_SEP;
+  return '<'+tag+attr+' style="'+style+'text-align:right;font-weight:700;'+sep+'">'+amt(net, net < 0 ? C.oa.fg : '#0D2B5E')+'</'+tag+'>'
+    + (_arSlabsOpen() ? AR_BUCKETS : []).map(function(b, i, all){ return '<'+tag+at(b.key, a[b.key], b.label + ' days overdue')+' style="'+style+'text-align:right;'+(i === all.length - 1 ? sep : '')+'">'+amt(a[b.key], C[b.key].fg)+'</'+tag+'>'; }).join('')
+    + '<'+tag+at('due', _arOverdue(a), 'overdue invoices')+' style="'+style+'text-align:right;font-weight:700;background:'+C.due.bg+';'+sep+'">'+amt(_arOverdue(a), C.due.fg)+'</'+tag+'>'
+    + '<'+tag+at('nd', a.nd, 'not-due invoices')+' style="'+style+'text-align:right;'+sep+'">'+amt(a.nd, C.nd.fg)+'</'+tag+'>'
+    + '<'+tag+at('oa', a.oa, 'on-account lines')+' style="'+style+'text-align:right;'+sep+'">'+amt(-a.oa, C.oa.fg)+'</'+tag+'>';
+}
+
+// Zones start collapsed; a single visible zone (e.g. a zonal manager) starts open
+function _arZoneIsOpen(zone, M){
+  var o = state.arZoneOpen || {};
+  if (o.hasOwnProperty(zone)) return o[zone];
+  return M && M.zones.length === 1;
+}
+
+// Does a line belong to an amount column? ('' = all; same split as _arAdd)
+function _arInCol(r, col){
+  if (!col) return true;
+  if (col === 'oa') return _arIsOa(r);
+  if (_arIsOa(r)) return false;
+  var b = _arBucket(r.od);
+  return col === 'due' ? b !== 'nd' : b === col;
+}
+// What the panel shows, from the column it was opened on
+function _arColTitle(col){
+  if (col === 'oa') return 'On Account';
+  if (col === 'nd') return 'Not Due';
+  if (col === 'due') return 'Outstanding Due';
+  var b = AR_BUCKETS.filter(function(x){ return x.key === col; })[0];
+  return b ? b.label + ' days overdue' : '';
+}
+// Rows behind the open panel: one customer in a zone, or (customer null) the whole zone;
+// opened from an On Account cell (oa) → only the on-account lines
+function _arDrillBase(){
+  var dr = state.arDrill;
+  if (!dr) return [];
+  return _arVisibleRows().filter(function(r){ return r.z === dr.zone && (!dr.customer || r.c === dr.customer) && (!dr.only || dr.only.indexOf(r.c) > -1) && _arInCol(r, dr.col); })
+    .sort(function(a, b){
+      return (dr.customer ? 0 : String(a.c).localeCompare(String(b.c))) || (b.o > 0) - (a.o > 0) || (b.od || 0) - (a.od || 0);
+    });
+}
+
+// "21-Sep-2026" + 30 days → "21-Oct-2026" ('' when the date can't be read)
+var _AR_MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function _arDueDate(d, cd){
+  var m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(String(d || '').trim());
+  if (!m || cd === null || cd === undefined) return '';
+  var mon = _AR_MON.indexOf(m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase());
+  if (mon < 0) return '';
+  var dt = new Date(+m[3], mon, +m[1] + Number(cd));
+  return ('0' + dt.getDate()).slice(-2) + '-' + _AR_MON[dt.getMonth()] + '-' + dt.getFullYear();
+}
+function _arRepName(sp){ return String(sp || '').split('|')[0].trim(); }
+
+// Detail columns for the panel, fetched on open for the customers shown (kept
+// out of the main payload to keep it small). Keyed by customer + invoice line.
+var arDetailCache = {};   // customer → { loading } | { map } | { error }
+function _arDetKey(c, txn, h, o){ return String(c || '') + '|' + String(txn || '') + '|' + String(h || '') + '|' + Math.round((Number(o) || 0) * 100); }
+var arDetailMap = {};
+function _arLoadDetail(customers){
+  var need = customers.filter(function(c){ return c && !arDetailCache[c]; });
+  if (!need.length) return;
+  need.forEach(function(c){ arDetailCache[c] = { loading:true }; });
+  fetch('/api/ar?action=arDetail', { method:'POST', headers:{ 'Content-Type':'application/json' },
+    body: JSON.stringify({ action:'arDetail', customers:need }) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d || !d.success) throw new Error((d && d.error) || 'failed');
+      var F = d.fields || [];
+      (d.rows || []).forEach(function(x){
+        var o = {};
+        F.forEach(function(k, i){ o[k] = x[4 + i]; });
+        arDetailMap[_arDetKey(x[0], x[1], x[2], x[3])] = o;
+      });
+      need.forEach(function(c){ arDetailCache[c] = { done:true }; });
+    })
+    .catch(function(){ need.forEach(function(c){ arDetailCache[c] = { error:true }; }); })
+    .finally(function(){ if (state.arDrill) render(); });
+}
+function _arDet(r){ return arDetailMap[_arDetKey(r.c, r.txn, r.h, r.o)] || null; }
+// Panel columns after Invoice No / Date / Due Date (k = detail field, or a fn of the row)
+var AR_DETAIL_COLS = [
+  ['Receipt Date', 'receiptDate'],
+  ['Overdue Days', function(r){ return !_arIsOa(r) && r.od > 0 ? r.od : ''; }, 0, 1],
+  ['Reference No.', 'ref'], ['House No.', function(r){ return r.h; }], ['Master No.', 'master'],
+  ['Shipper Name', 'shipper', 1], ['Consignee Name', 'consignee', 1], ['Customer Name', 'custName', 1],
+  ['Branch', function(r){ return r.br || r.loc; }], ['Consol No', 'consol'], ['Collection Executive', 'collExec'],
+  ['Sales Person', function(r){ return _arRepName(r.sp); }], ['Load Port', 'loadPort'], ['Place Of Receipt', 'por'],
+  ['Discharge Port', 'dischargePort'], ['Place Of Delivery', 'pod'], ['ETD', 'etd'], ['ETA', 'eta'],
+  ['ATD', 'atd'], ['ATA', 'ata'], ['Ref No.', 'refNo2'],
+  ['GL Group Name', function(r){ return r.gl; }],
+  ['Document Type', function(r){ return _arTypes(r).filter(Boolean).join(' / '); }]
+];
+function _arDetVal(r, col){
+  if (typeof col[1] === 'function') return col[1](r) || '';
+  var x = _arDet(r);
+  return (x && x[col[1]]) || '';
+}
+var AR_DRILL_MAX_ROWS = 1500;
+
+// Drill-down columns, in table order: txt(r) = the text shown (and filtered on), key(r) = sort value
+var AR_LOB_SHORT = {'SEA EXPORT':'Sea Export','SEA IMPORT':'Sea Import','AIR EXPORT':'Air Export','AIR IMPORT':'Air Import','ISOTANK EXPORT':'ISO Export','ISOTANK IMPORT':'ISO Import','GENERAL':'General'};
+function _arDateNum(s){
+  var m = /^(\d{1,2})[- ]([A-Za-z]{3})[- ](\d{4})/.exec(String(s || '').trim());
+  if (!m) return null;
+  var mon = _AR_MON.indexOf(m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase());
+  return mon < 0 ? null : (+m[3]) * 10000 + mon * 100 + (+m[1]);
+}
+function _arDrillCols(isZone){
+  var cols = [];
+  if (isZone) cols.push({ label:'Customer', txt:function(r){ return r.c || ''; } });
+  cols.push({ label:'Invoice No', txt:function(r){ return r.txn || (_arIsOa(r) ? String(r.ty || 'On Account').replace(/\n/g, ' · ') : ''); } });
+  cols.push({ label:'Invoice Date', date:1, txt:function(r){ return r.d || ''; } });
+  cols.push({ label:'Due Date', date:1, txt:function(r){ return _arIsOa(r) ? '' : _arDueDate(r.bd || r.d, r.cd); } });
+  AR_DETAIL_COLS.forEach(function(c){
+    cols.push({ label:c[0], num:c[3], date:/Date$|^(ETD|ETA|ATD|ATA)$/.test(c[0]), txt:function(r){ return String(_arDetVal(r, c)).replace(/\n/g, ', '); } });
+  });
+  cols.push({ label:'LOB', txt:function(r){ return AR_LOB_SHORT[r.lob] || r.lob || ''; } });
+  cols.push({ label:'Bill Amount', num:1, txt:function(r){ return r.bill ? _arFull(r.bill) : ''; }, key:function(r){ return r.bill || 0; } });
+  cols.push({ label:'Outstanding', num:1, txt:function(r){ return _arFull(r.o); }, key:function(r){ return r.o; } });
+  cols.push({ label:'Status', txt:function(r){ return _arIsOa(r) ? 'On Account' : (_arBucket(r.od) === 'nd' ? 'Not Due' : 'Overdue'); },
+    key:function(r){ return _arIsOa(r) ? -1e9 : (r.od || 0); } });
+  return cols;
+}
+// Sort value (null = blank, always last)
+function _arColKey(c, r){
+  if (c.key) return c.key(r);
+  var t = c.txt(r);
+  if (!t) return null;
+  if (c.num) { var n = parseFloat(String(t).replace(/,/g, '')); return isNaN(n) ? null : n; }
+  if (c.date) { var d = _arDateNum(t); if (d !== null) return d; }
+  return String(t).toLowerCase();
+}
+function _arCmpKeys(a, b){
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  if (typeof a !== typeof b) return typeof a === 'number' ? -1 : 1;
+  if (typeof a === 'string') return a.localeCompare(b, undefined, { numeric:true });
+  return a < b ? -1 : 1;
+}
+// Base rows with every column filter applied except `skip` (so a filter's own menu lists all its values)
+function _arDrillFiltered(cols, skip){
+  var dr = state.arDrill, F = (dr && dr.f) || {}, rows = _arDrillBase();
+  cols.forEach(function(c){
+    var sel = F[c.label];
+    if (sel && c.label !== skip) rows = rows.filter(function(r){ return sel.indexOf(c.txt(r)) > -1; });
+  });
+  return rows;
+}
+// What the panel shows (and the Excel export holds): column filters, then the chosen sort
+function _arDrillRows(){
+  var dr = state.arDrill;
+  if (!dr) return [];
+  var cols = _arDrillCols(!dr.customer), rows = _arDrillFiltered(cols, null), s = dr.sort;
+  var c = s && cols.filter(function(x){ return x.label === s.k; })[0];
+  if (!c) return rows;
+  return rows.map(function(r, i){ return { r:r, i:i, k:_arColKey(c, r) }; })
+    .sort(function(a, b){
+      if (a.k === null || b.k === null) return _arCmpKeys(a.k, b.k) || a.i - b.i;   // blanks last either way
+      return s.dir * _arCmpKeys(a.k, b.k) || a.i - b.i;
+    })
+    .map(function(x){ return x.r; });
+}
+function _arDrillFilterCount(){
+  var F = (state.arDrill && state.arDrill.f) || {};
+  return Object.keys(F).length;
+}
+// The open column's filter menu: sort, search, and a tick list of its values
+function _arDrillMenu(cols){
+  var dr = state.arDrill, m = dr && dr.menu;
+  var c = m && cols.filter(function(x){ return x.label === m.k; })[0];
+  if (!c) return '';
+  var seen = {}, vals = [];
+  _arDrillFiltered(cols, c.label).forEach(function(r){
+    var t = c.txt(r);
+    if (!seen.hasOwnProperty(t)) { seen[t] = _arColKey(c, r); vals.push(t); }
+  });
+  vals.sort(function(a, b){ return _arCmpKeys(seen[a], seen[b]) || (a < b ? -1 : 1); });
+  window._arDFVals = vals;
+  var sel = (dr.f || {})[c.label], q = (dr.q || '').toLowerCase();
+  var w = 270, left = Math.max(8, Math.min(m.x, window.innerWidth - w - 8));
+  var top = Math.min(m.y, window.innerHeight - 420);
+  var tick = function(on){
+    return '<span style="width:15px;height:15px;border-radius:4px;border:1.5px solid '+(on ? BRAND_A1 : '#C5D0E0')+';background:'+(on ? BRAND_A1 : '#fff')+';display:flex;align-items:center;justify-content:center;flex-shrink:0;">'
+      + (on ? '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : '') + '</span>';
+  };
+  var rowSt = 'display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:6px;cursor:pointer;font-size:12px;color:#374151;';
+  var hov = ' onmouseenter="this.style.background=\'#F4F7FC\'" onmouseleave="this.style.background=\'transparent\'"';
+  var asc = c.num ? 'Smallest to largest' : c.date ? 'Oldest to newest' : 'A to Z';
+  var desc = c.num ? 'Largest to smallest' : c.date ? 'Newest to oldest' : 'Z to A';
+  var sortBtn = function(dir, text){
+    var on = dr.sort && dr.sort.k === c.label && dr.sort.dir === dir;
+    return '<div data-act="arPgDFSort" data-val="'+dir+'" style="'+rowSt+'font-weight:'+(on ? 700 : 500)+';color:'+(on ? BRAND_A1 : '#374151')+';"'+hov+'>'
+      + '<span style="width:15px;text-align:center;">'+(dir > 0 ? '↑' : '↓')+'</span>Sort '+text+'</div>';
+  };
+  return '<div data-act="arPgDFClose" style="position:fixed;inset:0;z-index:20;"></div>'
+    + '<div id="ard-fmenu" style="position:fixed;top:'+top+'px;left:'+left+'px;width:'+w+'px;background:#fff;border-radius:12px;box-shadow:0 12px 36px rgba(13,43,94,0.22),0 0 0 1px rgba(13,43,94,0.08);z-index:21;padding:8px;">'
+    +   '<div style="font-size:10px;font-weight:800;letter-spacing:0.08em;color:#97A1B2;text-transform:uppercase;padding:2px 7px 6px;">'+esc(c.label)+'</div>'
+    +   sortBtn(1, asc) + sortBtn(-1, desc)
+    +   '<div style="height:1px;background:#EEF2F8;margin:6px 0;"></div>'
+    +   '<div style="display:flex;align-items:center;gap:7px;border:1.5px solid #E3E9F2;border-radius:7px;padding:5px 9px;margin-bottom:5px;">'
+    +     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#9AAFC8" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>'
+    +     '<input id="ard-fsearch" type="text" placeholder="Search…" autocomplete="off" value="'+esc(dr.q || '')+'" oninput="_arDFSearch(this)" style="border:none;outline:none;font-size:12px;color:#374151;flex:1;min-width:0;background:transparent;"/></div>'
+    +   '<div id="ard-flist" style="max-height:250px;overflow:auto;">'
+    +     '<div data-act="arPgDFAll" class="ard-fall" style="'+rowSt+'font-weight:600;'+(q ? 'display:none;' : '')+'"'+hov+'>'+tick(!sel)+'(Select all)</div>'
+    +     vals.map(function(t, i){
+            var shown = t || '(Blanks)', hit = !q || shown.toLowerCase().indexOf(q) > -1;
+            return '<div data-act="arPgDFPick" data-val="'+i+'" class="ard-fopt" data-search="'+esc(shown.toLowerCase())+'" style="'+rowSt+(hit ? '' : 'display:none;')+'"'+hov+'>'
+              + tick(!sel || sel.indexOf(t) > -1) + '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'+(t ? '' : 'color:#8A9AB5;font-style:italic;')+'">'+esc(shown)+'</span></div>';
+          }).join('')
+    +   '</div>'
+    +   (sel ? '<div style="height:1px;background:#EEF2F8;margin:6px 0;"></div><div data-act="arPgDFClear" style="'+rowSt+'color:#C0392B;font-weight:600;"'+hov+'>Clear filter from '+esc(c.label)+'</div>' : '')
+    + '</div>';
+}
+function _arDFSearch(inp){
+  if (state.arDrill) state.arDrill.q = inp.value;
+  var q = inp.value.toLowerCase().trim();
+  document.querySelectorAll('#ard-flist .ard-fopt').forEach(function(r){
+    r.style.display = !q || (r.getAttribute('data-search') || '').indexOf(q) > -1 ? 'flex' : 'none';
+  });
+  var all = document.querySelector('#ard-flist .ard-fall');
+  if (all) all.style.display = q ? 'none' : 'flex';
+}
+// Re-render the panel keeping the table's and the menu list's scroll positions
+function _arDrillRerender(){
+  var box = document.getElementById('ard-box'), list = document.getElementById('ard-flist');
+  var bt = box ? box.scrollTop : 0, bl = box ? box.scrollLeft : 0, lt = list ? list.scrollTop : 0;
+  render();
+  box = document.getElementById('ard-box'); list = document.getElementById('ard-flist');
+  if (box) { box.scrollTop = bt; box.scrollLeft = bl; }
+  if (list) list.scrollTop = lt;
+  var inp = document.getElementById('ard-fsearch');
+  if (inp && state.arDrill && state.arDrill.q) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+}
+
+// Summarized LOB View (and its Excel sheet): the drill's lines per LOB, plus Average DSO per LOB
+// from the DSO totals of the same customer (or zone) in the same zone, paid invoices included
+// (same numbers as the main table's Avg DSO column)
+function _arDrillLobSummary(rows){
+  var dr = state.arDrill, isZone = !dr.customer;
+  var byLob = {}, order = [], tot = _arEmptyAgg();
+  var lobAgg = function(k){ if (!byLob[k]) { byLob[k] = _arEmptyAgg(); order.push(k); } return byLob[k]; };
+  rows.forEach(function(r){ _arAdd(lobAgg(r.lob || ''), r); _arAdd(tot, r); });
+  // Narrowed (opened from a slab / Due / Not Due column, or column filters on): only the LOBs shown get DSO.
+  // Otherwise a LOB with only paid invoices still gets its row for the Average DSO.
+  var narrowed = !!dr.col || _arDrillFilterCount() > 0;
+  _arVisibleRows(arDso || []).forEach(function(x){
+    if (x.z !== dr.zone || (!isZone && x.c !== dr.customer) || (dr.only && dr.only.indexOf(x.c) === -1)) return;
+    if (narrowed && !byLob[x.lob || '']) return;
+    var a = lobAgg(x.lob || ''); a.dsoN += x.n; a.dsoD += x.days; tot.dsoN += x.n; tot.dsoD += x.days;
+  });
+  order.sort(function(a, b){ return (byLob[b].total - byLob[b].oa) - (byLob[a].total - byLob[a].oa); });
+  return { byLob:byLob, order:order, tot:tot };
+}
+function arDrillDrawer(){
+  var dr = state.arDrill;
+  if (!dr) return '';
+  var isZone = !dr.customer;
+  var C = AR_COLORS;
+  var rows = _arDrillRows();
+  var custs = {};
+  rows.forEach(function(r){ custs[r.c] = 1; });
+  var custList = Object.keys(custs);
+  _arLoadDetail(custList);
+  var detLoading = custList.some(function(c){ return arDetailCache[c] && arDetailCache[c].loading; });
+  var agg = _arEmptyAgg(), bill = 0, reps = {}, cds = {};
+  rows.forEach(function(r){
+    _arAdd(agg, r);
+    if (!_arIsOa(r) && r.o > 0) {
+      bill += r.bill || 0;
+      if (r.cd !== null && r.cd !== undefined) cds[r.cd] = (cds[r.cd] || 0) + 1;
+    }
+    if (r.sp) reps[_arRepName(r.sp)] = 1;
+  });
+  var overdue = _arOverdue(agg);
+  var creditDays = Object.keys(cds).sort(function(a, b){ return cds[b] - cds[a]; })[0];
+  var lobLbl = AR_LOB_SHORT;
+  var cols = _arDrillCols(isZone), F = dr.f || {}, nF = _arDrillFilterCount();
+
+  function chip(r){
+    var s = 'display:inline-block;border-radius:999px;padding:3px 9px;font-weight:700;font-size:10.5px;white-space:nowrap;';
+    if (_arIsOa(r)) return '<span style="'+s+'color:'+C.oa.fg+';background:'+C.oa.bg+';">On Account</span>';
+    var b = _arBucket(r.od);
+    if (b === 'nd') {
+      var left = -(r.od || 0);
+      return '<span style="'+s+'color:'+C.nd.fg+';background:'+C.nd.bg+';">'+(left > 0 ? 'Due in '+left+' day'+(left === 1 ? '' : 's') : 'Due today')+'</span>';
+    }
+    return '<span style="'+s+'color:'+C[b].fg+';background:'+C[b].bg+';">'+r.od+' day'+(r.od === 1 ? '' : 's')+' overdue</span>';
+  }
+  // Same card style as the page's KPI row
+  function card(label, v, tint, sub){
+    return '<div style="position:relative;overflow:hidden;background:rgba(255,255,255,0.66);border:1px solid #E3EAF4;border-radius:14px;padding:10px 12px 9px;">'
+      + '<div style="position:absolute;top:0;left:0;right:0;height:3px;background:'+tint+';"></div>'
+      + '<div style="font-size:8px;font-weight:800;letter-spacing:0.09em;text-transform:uppercase;color:#5B7298;margin-bottom:5px;">'+label+'</div>'
+      + '<div style="font-family:\'DM Mono\',monospace;font-size:16px;font-weight:600;color:#15233B;">'+v+'</div>'
+      + (sub ? '<div style="font-size:10px;color:#8A9AB5;margin-top:2px;font-weight:600;">'+sub+'</div>' : '')
+      + '</div>';
+  }
+
+  var th = 'position:sticky;top:0;z-index:2;background:#F1F5FB;color:#3C5275;font-size:10.5px;font-weight:800;padding:9px 10px;border-bottom:2px solid #C9D6E8;border-right:1px solid #D5DEEA;white-space:nowrap;';
+  var td = 'padding:8px 10px;border-bottom:1px solid #DDE5F0;border-right:1px solid #DDE5F0;font-size:12px;white-space:nowrap;';
+  // Frozen on the left: Invoice No, Invoice Date, Due Date, Reference No. (+ Customer for a zone)
+  var nFrozen = isZone ? 5 : 4;
+  function fz(i){ return i < nFrozen ? ' class="ard-fz'+(i === nFrozen - 1 ? ' ard-fz-last' : '')+'" data-fz="'+i+'"' : ''; }
+  var num = 'text-align:right;font-family:\'DM Mono\',monospace;';
+  var heads = cols;
+  function headCell(c, i){
+    var srt = dr.sort && dr.sort.k === c.label ? dr.sort.dir : 0, on = !!F[c.label];
+    return '<th'+fz(i)+' style="'+th+'text-align:'+(c.num ? 'right' : 'left')+';">'
+      + '<span style="display:inline-flex;align-items:center;gap:4px;'+(c.num ? 'flex-direction:row-reverse;' : '')+'">'
+      +   '<span data-act="arPgDSort" data-val="'+esc(c.label)+'" title="Sort by '+esc(c.label)+'" style="cursor:pointer;">'+esc(c.label)
+      +     (srt ? ' <span style="color:'+BRAND_A1+';">'+(srt > 0 ? '↑' : '↓')+'</span>' : '')+'</span>'
+      +   '<button data-act="arPgDFOpen" data-val="'+esc(c.label)+'" title="Filter / sort '+esc(c.label)+'" class="ard-fbtn'+(on ? ' on' : '')+'">'
+      +     '<svg width="11" height="11" viewBox="0 0 24 24" fill="'+(on ? 'currentColor' : 'none')+'" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/></svg></button>'
+      + '</span></th>';
+  }
+  var dash = detLoading ? '<span style="color:#B8C4D6;">…</span>' : '–';
+  var shown = rows.length > AR_DRILL_MAX_ROWS ? rows.slice(0, AR_DRILL_MAX_ROWS) : rows;
+  var table = '<style>'
+    // !important: the header cells carry an inline z-index:2
+    + '#ard-table .ard-fz{position:sticky;left:0;z-index:1;}'
+    + '#ard-table thead .ard-fz{z-index:4 !important;}'
+    + '#ard-table .ard-fz-last{box-shadow:inset -1px 0 0 #C9D6E8,4px 0 6px -4px rgba(13,43,94,0.22);}'
+    + '#ard-table tbody tr:hover td{background:#EEF4FF !important;}'
+    + '#ard-table .ard-fbtn{border:none;background:transparent;color:#9AAFC8;padding:2px 3px;border-radius:4px;cursor:pointer;display:flex;align-items:center;}'
+    + '#ard-table .ard-fbtn:hover{background:#DCE6F5;color:#2C4E82;}'
+    + '#ard-table .ard-fbtn.on{color:'+BRAND_A1+';background:#DCE8FB;}'
+    + '</style>'
+    + '<table id="ard-table" style="width:100%;border-collapse:separate;border-spacing:0;"><thead><tr>'
+    + heads.map(headCell).join('')
+    + '</tr></thead><tbody>'
+    + (rows.length ? '' : '<tr><td colspan="'+heads.length+'" style="padding:28px 16px;font-size:12.5px;font-weight:600;color:#8A9AB5;"><span style="position:sticky;left:16px;">No lines match the column filters.</span></td></tr>')
+    + shown.map(function(r, i){
+        var bg = i % 2 ? '#FBFCFE' : '#FFFFFF';
+        var isOa = _arIsOa(r);
+        var k = isZone ? 1 : 0, cb = 'background:'+bg+';';
+        return '<tr style="background:'+bg+';">'
+          + (isZone ? '<td'+fz(0)+' style="'+td+cb+'color:#15233B;font-weight:600;white-space:normal;min-width:180px;max-width:240px;">'+esc(r.c)+'</td>' : '')
+          + '<td'+fz(k)+' style="'+td+cb+'font-weight:700;color:#15233B;">'+esc(r.txn || (isOa ? (r.ty || 'On Account').replace(/\n/g, ' · ') : '–'))+'</td>'
+          + '<td'+fz(k + 1)+' style="'+td+cb+'color:#3C5275;">'+esc(r.d || '–')+'</td>'
+          + '<td'+fz(k + 2)+' style="'+td+cb+'color:#3C5275;"'+(r.bd ? ' title="Due from '+esc(r.bk || 'ATA/ETA')+' ('+esc(r.bd)+') + credit days"' : '')+'>'+(isOa ? '–' : esc(_arDueDate(r.bd || r.d, r.cd) || '–'))+'</td>'
+          + AR_DETAIL_COLS.map(function(c, j){
+              var v = _arDetVal(r, c);
+              return '<td'+fz(k + 3 + j)+' style="'+td+(k + 3 + j < nFrozen ? cb : '')+'color:#3C5275;'+(c[2] ? 'white-space:normal;min-width:150px;max-width:230px;' : '')+(c[3] ? num : '')+'">'
+                + (v ? esc(String(v).replace(/\n/g, ', ')) : (typeof c[1] === 'function' ? '–' : dash)) + '</td>';
+            }).join('')
+          + '<td style="'+td+'color:#3C5275;">'+esc(lobLbl[r.lob] || r.lob)+'</td>'
+          + '<td style="'+td+num+'color:#3C5275;">'+(r.bill ? _arFull(r.bill) : '–')+'</td>'
+          + '<td style="'+td+num+'font-weight:700;color:'+(isOa ? C.oa.fg : '#15233B')+';">'+_arFull(r.o)+'</td>'
+          + '<td style="'+td+'">'+chip(r)+'</td></tr>';
+      }).join('')
+    + '</tbody><tfoot><tr>'
+    + '<td colspan="'+(heads.length - 3)+'" style="position:sticky;bottom:0;z-index:3;background:#E4ECF8;padding:9px 10px;font-size:12px;font-weight:800;color:#0D2B5E;border-top:2px solid #C9D6E8;">'
+    +   '<span style="position:sticky;left:10px;">Total · '+rows.length.toLocaleString('en-US')+' line'+(rows.length === 1 ? '' : 's')
+    +   (shown.length < rows.length ? ' <span style="font-weight:600;color:#6B82A0;">(first '+shown.length.toLocaleString('en-US')+' shown — Excel has all)</span>' : '')+'</span></td>'
+    + '<td style="position:sticky;bottom:0;background:#E4ECF8;padding:9px 10px;'+num+'font-size:12px;font-weight:800;color:#0D2B5E;border-top:2px solid #C9D6E8;">'+_arFull(bill)+'</td>'
+    + '<td style="position:sticky;bottom:0;background:#E4ECF8;padding:9px 10px;'+num+'font-size:12px;font-weight:800;color:#0D2B5E;border-top:2px solid #C9D6E8;">'+_arFull(agg.total - agg.oa)+'</td>'
+    + '<td style="position:sticky;bottom:0;background:#E4ECF8;border-top:2px solid #C9D6E8;"></td>'
+    + '</tr></tfoot></table>';
+
+  // Two views (AR sheet "Logic" tab): Summarized LOB View (default) and Invoice Level View.
+  // On Account drills only have the line list.
+  var view = dr.col === 'oa' ? 'inv' : (dr.view || 'lob');
+  var lobTable = '';
+  if (view === 'lob') {
+    var LS = _arDrillLobSummary(rows), byLob = LS.byLob, lobOrder = LS.order, tot = LS.tot;
+    var lth = th.replace('position:sticky;top:0;z-index:2;', 'position:sticky;top:0;z-index:2;') + 'text-align:right;';
+    var ltd = td + 'text-align:right;font-family:\'DM Mono\',monospace;';
+    var amt = function(v){ return v ? _arFull(v) : '<span style="color:#C3CDDC;">–</span>'; };
+    var lobRow = function(label, a, bold){
+      var bgc = bold ? 'background:#E4ECF8;font-weight:800;color:#0D2B5E;' : 'color:#15233B;';
+      return '<tr>'
+        + '<td style="'+td+bgc+'font-weight:'+(bold ? 800 : 700)+';">'+label+'</td>'
+        + '<td style="'+ltd+bgc+'font-weight:700;">'+amt(a.total - a.oa)+'</td>'
+        + AR_BUCKETS.map(function(b){ return '<td style="'+ltd+bgc+'">'+amt(a[b.key])+'</td>'; }).join('')
+        + '<td style="'+ltd+bgc+'">'+amt(_arOverdue(a))+'</td>'
+        + '<td style="'+ltd+bgc+'">'+amt(a.nd)+'</td>'
+        + '<td style="'+ltd+bgc+'">'+(a.oa ? _arFull(-a.oa) : '<span style="color:#C3CDDC;">–</span>')+'</td>'
+        + '<td style="'+ltd+bgc+'">'+(a.inv ? a.inv.toLocaleString('en-US') : '<span style="color:#C3CDDC;">–</span>')+'</td>'
+        + '<td style="'+ltd+bgc+'">'+_arDsoTxt(a)+'</td>'
+        + '</tr>';
+    };
+    lobTable = '<table id="ard-lob" style="width:100%;border-collapse:separate;border-spacing:0;"><thead><tr>'
+      + '<th style="'+th+'text-align:left;">LOB</th>'
+      + '<th style="'+lth+'">Net Outstanding</th>'
+      + AR_BUCKETS.map(function(b){ return '<th style="'+lth+'">'+esc(b.label)+' days</th>'; }).join('')
+      + '<th style="'+lth+'">Outstanding Due</th><th style="'+lth+'">Not Due</th><th style="'+lth+'">On Account</th>'
+      + '<th style="'+lth+'">Open Invoices</th><th style="'+lth+'" title="Average DSO = Σ days ÷ invoices (paid invoices included)">Avg DSO (days)</th>'
+      + '</tr></thead><tbody>'
+      + (lobOrder.length ? lobOrder.map(function(k){ return lobRow(esc(lobLbl[k] || k || '(no LOB)'), byLob[k], false); }).join('')
+         : '<tr><td colspan="'+(AR_BUCKETS.length + 7)+'" style="padding:28px 16px;font-size:12.5px;font-weight:600;color:#8A9AB5;">No lines match the column filters.</td></tr>')
+      + '</tbody><tfoot>' + lobRow('Total', tot, true) + '</tfoot></table>';
+  }
+  var viewBtn = function(k, label){
+    var on = view === k;
+    return '<button data-act="arPgDView" data-val="'+k+'" style="border:none;padding:7px 13px;font-size:11.5px;font-weight:700;cursor:pointer;'
+      + (on ? 'background:'+BRAND_A1+';color:#fff;' : 'background:#fff;color:#2C4E82;')+'">'+label+'</button>';
+  };
+  var viewSwitch = dr.col === 'oa' ? '' : '<div style="display:flex;border:1.5px solid #D8E1F0;border-radius:999px;overflow:hidden;flex-shrink:0;">'
+    + viewBtn('lob', 'Summarized LOB View') + viewBtn('inv', 'Invoice Level View') + '</div>';
+
+  var sub = isZone ? [custList.length.toLocaleString('en-US') + ' customer' + (custList.length === 1 ? '' : 's')] : [esc(dr.zone)];
+  var repList = Object.keys(reps);
+  if (repList.length) sub.push(esc(repList.slice(0, 3).join(', ')) + (repList.length > 3 ? ' +' + (repList.length - 3) : ''));
+  if (!isZone && creditDays !== undefined) sub.push('Credit ' + esc(creditDays) + ' days');
+  if (arMeta && arMeta.asOn) sub.push('as on ' + esc(arMeta.asOn));
+  if (view === 'inv') requestAnimationFrame(_arFreezeDrill);
+
+  if (!dr._t0) dr._t0 = Date.now();
+  var _since = Math.min(Date.now() - dr._t0, 400);   // the fade plays once per open, not on every filter / sort redraw
+  return '<div data-act="arPgDrillClose" class="ard-ov" style="position:fixed;inset:0;background:rgba(13,43,94,0.28);z-index:980;animation-delay:-'+_since+'ms;"></div>'
+    + '<div id="ar-drill" data-stop="1" class="ard-win" style="position:fixed;top:28px;left:50%;transform:translateX(-50%);width:calc(100vw - 40px);max-width:1440px;max-height:calc(100vh - 56px);height:calc(100vh - 56px);background:#F7F9FC;z-index:981;border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(13,43,94,0.28);display:flex;flex-direction:column;animation-delay:-'+_since+'ms;">'
+    +   '<div style="padding:18px 22px 14px;background:#FFFFFF;border-bottom:1px solid #E3EAF4;">'
+    // wraps on narrow screens: the buttons drop below the name instead of squeezing it
+    +     '<div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;">'
+    +       '<div style="flex:1 1 260px;min-width:0;">'
+    +         '<div style="font-size:11px;font-weight:700;color:#6488D6;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:3px;">'+(dr.col === 'oa' ? (isZone ? 'Zone on-account lines' : 'Customer on-account lines') : (isZone ? 'Zone invoices' : 'Customer invoices') + (dr.col ? ' · ' + esc(_arColTitle(dr.col)) : ''))+'</div>'
+    +         '<div style="font-size:17px;font-weight:800;color:#15233B;">'+esc(isZone ? dr.zone : dr.customer)+'</div>'
+    +         '<div style="font-size:11.5px;color:#6B82A0;font-weight:600;margin-top:3px;">'+sub.join(' · ')+'</div>'
+    +       '</div>'
+    +       '<div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;justify-content:flex-end;margin-left:auto;">'
+    +       viewSwitch
+    +       (nF ? '<button data-act="arPgDFReset" class="btnq" title="Remove every column filter" style="display:flex;align-items:center;gap:6px;border:1.5px solid #B7C8EA;background:#EEF3FC;border-radius:999px;padding:7px 13px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer;">'
+    +         nF + ' column filter' + (nF === 1 ? '' : 's') + ' <span style="color:#6B82A0;">· Clear</span></button>' : '')
+    +       '<button data-act="arPgDrillExport" class="btnq" style="display:flex;align-items:center;gap:6px;border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:7px 13px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer;">'
+    +         '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Excel</button>'
+    +       '<button data-act="arPgDrillClose" title="Close" style="border:none;background:#F1F5FB;border-radius:999px;width:32px;height:32px;cursor:pointer;color:#3C5275;font-size:16px;line-height:1;">×</button>'
+    +       '</div>'
+    +     '</div>'
+    +     (dr.col === 'oa'
+            ? '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:6px;margin-top:14px;">'
+              + card('On Account', _arFull(-agg.oa), '#946312', rows.length.toLocaleString('en-US') + ' line' + (rows.length === 1 ? '' : 's') + ' · received, not yet adjusted')
+              + '</div>'
+            : '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:6px;margin-top:14px;">'
+    +       card('Total Outstanding', _arFull(agg.total), '#2C4E82', agg.inv.toLocaleString('en-US') + ' open invoice' + (agg.inv === 1 ? '' : 's'))
+    +       card('Overdue', _arFull(overdue), '#D9534F', agg.total ? Math.round(overdue / agg.total * 100) + '% of outstanding' : '')
+    +       card('Not Due', _arFull(agg.nd), '#15875A', 'within credit days')
+    +       card('On Account', _arFull(-agg.oa), '#946312', agg.oa ? 'paid extra, to adjust' : 'nothing extra paid')
+    +       card('Net Outstanding', _arFull(agg.total - agg.oa), '#0D7C6B', 'total − on account')
+    +     '</div>')
+    +   '</div>'
+    +   '<div style="flex:1;min-height:0;padding:12px 16px 16px;display:flex;flex-direction:column;">'
+    +     '<div id="ard-box" style="max-height:100%;overflow:auto;background:#FFFFFF;border:1px solid #E3EAF4;border-radius:12px;">'+(view === 'lob' ? lobTable : table)+'</div>'
+    +   '</div>'
+    +   _arDrillMenu(cols)
     + '</div>';
 }
 
-function _arUaeRefreshTable(){ var el = document.getElementById('ar-table-wrap'); if (el) el.innerHTML = _arUaeTable(); else render(); }
-function arToggleCust(i){ var c = (window._arUaeShown || [])[i]; if (!c) return;
-  if (arState.open[c.name]) delete arState.open[c.name]; else arState.open[c.name] = true; _arUaeRefreshTable(); }
-function arSortBy(k){ if (arState.sort === k) arState.dir = -arState.dir; else { arState.sort = k; arState.dir = k === 'name' ? 1 : -1; } _arUaeRefreshTable(); }
-var _arSearchTimer = null;
-function arSearchInput(v){ arState.search = v; clearTimeout(_arSearchTimer); _arSearchTimer = setTimeout(_arUaeRefreshTable, 150); }
-function arExpandAll(){ if (Object.keys(arState.open).length) arState.open = {};
-  else (window._arUaeShown || []).forEach(function(c){ arState.open[c.name] = true; }); render(); }
-function arReload(){ arDataReady = false; arData = null; fetchArData(function(){ render(); }, true); render(); }
+// Frozen columns: each one's left edge = the widths of the frozen columns before it.
+// On a narrow screen only as many as fit in ~55% of the width stay frozen (at least one).
+function _arFreezeDrill(){
+  var t = document.getElementById('ard-table');
+  if (!t) return;
+  var box = t.parentElement, room = (box ? box.clientWidth : 0) * 0.55;
+  var heads = t.querySelectorAll('thead th.ard-fz'), left = 0, lefts = [], keep = 0;
+  for (var i = 0; i < heads.length; i++) {
+    var w = heads[i].getBoundingClientRect().width;
+    if (i === 0 || left + w <= room) keep = i + 1;
+    lefts.push(left); left += w;
+  }
+  var cells = t.querySelectorAll('.ard-fz');
+  for (var j = 0; j < cells.length; j++) {
+    var k = +cells[j].getAttribute('data-fz'), on = k < keep;
+    // a header cell keeps sticking to the top even when it isn't frozen
+    cells[j].style.position = on ? '' : (cells[j].tagName === 'TH' ? 'sticky' : 'static');
+    cells[j].style.left = on ? lefts[k] + 'px' : 'auto';
+    cells[j].style.boxShadow = k === keep - 1 ? 'inset -1px 0 0 #C9D6E8,4px 0 6px -4px rgba(13,43,94,0.22)' : (on ? 'none' : '');
+  }
+}
+window.addEventListener('resize', function(){ if (state.arDrill) _arFreezeDrill(); });
 
+function arExportDrill(){
+  var dr = state.arDrill;
+  if (!dr) return;
+  var data = _arDrillRows().map(function(r){
+    var isOa = _arIsOa(r);
+    var b = isOa ? 'On Account' : (_arBucket(r.od) === 'nd' ? 'Not Due' : 'Overdue');
+    var o = {};
+    if (!dr.customer) o['Customer'] = r.c;
+    o['Invoice No'] = r.txn || (isOa ? String(r.ty || 'On Account').replace(/\n/g, ' ') : '');
+    o['Invoice Date'] = r.d || ''; o['Due Date'] = isOa ? '' : _arDueDate(r.bd || r.d, r.cd);
+    o['Ageing From'] = isOa ? '' : (r.bk ? r.bk + ' ' + r.bd : 'Trans. Date');
+    AR_DETAIL_COLS.forEach(function(c){ o[c[0]] = String(_arDetVal(r, c)).replace(/\n/g, ', '); });
+    o['LOB'] = r.lob;
+    o['Bill Amount (AED)'] = Math.round(r.bill || 0); o['Outstanding (AED)'] = Math.round(r.o);
+    o['Credit Days'] = r.cd !== null && r.cd !== undefined ? r.cd : ''; o['Status'] = b;   // Overdue Days: next to Receipt Date (AR_DETAIL_COLS)
+    return o;
+  });
+  var wb = XLSX.utils.book_new();
+  if (dr.col !== 'oa') {
+    // same numbers as the Summarized LOB View
+    var LS = _arDrillLobSummary(_arDrillRows());
+    var lobRow = function(label, a){
+      var o = { 'LOB': label, 'Net Outstanding': Math.round(a.total - a.oa) };
+      AR_BUCKETS.forEach(function(b){ o[b.label + ' days'] = Math.round(a[b.key]); });
+      o['Outstanding Due'] = Math.round(_arOverdue(a)); o['Not Due'] = Math.round(a.nd); o['On Account'] = -Math.round(a.oa);
+      o['Open Invoices'] = a.inv; o['Avg DSO (days)'] = a.dsoN ? Math.round(a.dsoD / a.dsoN * 100) / 100 : '';
+      return o;
+    };
+    var sum = LS.order.map(function(k){ return lobRow(AR_LOB_SHORT[k] || k || '(no LOB)', LS.byLob[k]); });
+    sum.push(lobRow('Total', LS.tot));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum), 'LOB Summary');
+  }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), 'Invoices');
+  XLSX.writeFile(wb, ('AR_' + (dr.col ? _arColTitle(dr.col).replace(/ days overdue$/, 'd') + '_' : '') + (dr.customer || dr.zone)).replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) + (arMeta && arMeta.asOn ? '_' + arMeta.asOn : '') + '.xlsx');
+}
+
+function arExportExcel(){
+  var M = window._arLastModel || _arModel();
+  var data = [];
+  M.zones.forEach(function(Z){
+    Z.custList.forEach(function(C){
+      var a = C.agg;
+      data.push({
+        'Zone': Z.name, 'Customer': C.name, 'Sales Person': C.repList.join(', '),
+        'Net Outstanding': Math.round(a.total - a.oa),
+      });
+      var row = data[data.length - 1];
+      AR_BUCKETS.forEach(function(b){ row[b.label] = Math.round(a[b.key]); });
+      row['Outstanding Due'] = Math.round(_arOverdue(a)); row['Not Due'] = Math.round(a.nd); row['On Account'] = -Math.round(a.oa);
+      row['Credit Days'] = C.creditDays !== null ? Number(C.creditDays) : '';
+    });
+  });
+  var ws = XLSX.utils.json_to_sheet(data);
+  var wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Accounts Receivable');
+  XLSX.writeFile(wb, 'Accounts_Receivable' + (arMeta && arMeta.asOn ? '_' + arMeta.asOn : '') + '.xlsx');
+}
+
+// Re-render only the page body (search typing keeps the input focused)
+function _arRerenderMain(keepSearchFocus){
+  var mainEl = document.getElementById('main-slot');
+  if (!mainEl || state.page !== 'ar') return;
+  var inner = document.getElementById('ar-table-scroll');
+  var innerTop = inner ? inner.scrollTop : 0;
+  mainEl.innerHTML = arPage();
+  var inner2 = document.getElementById('ar-table-scroll');
+  if (inner2 && innerTop) inner2.scrollTop = innerTop;
+  if (keepSearchFocus) {
+    var inp = document.getElementById('ar-search');
+    if (inp) { var c = window._arSearchCaret || [inp.value.length, inp.value.length];
+      inp.focus(); inp.setSelectionRange(Math.min(c[0], inp.value.length), Math.min(c[1], inp.value.length)); }
+  }
+}
+var _arSearchTimer = null;
+document.addEventListener('input', function(ev){
+  if (!ev.target || ev.target.id !== 'ar-search') return;
+  state.arSearch = ev.target.value;
+  window._arSearchCaret = [ev.target.selectionStart, ev.target.selectionEnd];
+  clearTimeout(_arSearchTimer);
+  _arSearchTimer = setTimeout(function(){ var a = document.activeElement; if (a && a.id === 'ar-search') window._arSearchCaret = [a.selectionStart, a.selectionEnd]; _arRerenderMain(true); }, 250);
+}, true);
+// "Pick date": the dashboard's own calendar on a click anywhere on the button
+document.addEventListener('click', function(ev){
+  var b = ev.target && ev.target.closest && ev.target.closest('.ar-ason-pick'); if (!b) return;
+  var inp = b.querySelector('input[type="date"]'); if (!inp) return;
+  ev.preventDefault();
+  if (window.fpCal) { window.fpCal.open(inp, b); return; }
+  try { if (typeof inp.showPicker === 'function') inp.showPicker(); else inp.focus(); } catch (e) { inp.focus(); }
+}, true);
+document.addEventListener('change', function(ev){
+  if (!ev.target || ev.target.id !== 'ar-ason-date') return;
+  state.arAsOn = ev.target.value || ''; render();
+});
+// Esc closes the open menu first, then the drill-down's column menu, then the drill-down, then the slab editor
+document.addEventListener('keydown', function(ev){
+  if (ev.key !== 'Escape' || state.page !== 'ar') return;
+  if (state.arTopOpen || state.arGlOpen) { state.arTopOpen = null; state.arGlOpen = false; render(); ev.preventDefault(); return; }
+  if (state.arDrill && state.arDrill.menu) { state.arDrill.menu = null; state.arDrill.q = ''; _arDrillRerender(); ev.preventDefault(); return; }
+  if (state.arDrill) { state.arDrill = null; render(); ev.preventDefault(); return; }
+  if (state.arBucketEdit && !state.arBucketEdit.saving) { state.arBucketEdit = null; _arRerenderMain(false); ev.preventDefault(); }
+});
+// KPI cards work from the keyboard too
+document.addEventListener('keydown', function(ev){
+  var kc = ev.target && ev.target.closest && ev.target.closest('#ar-root .ar-kpi-click');
+  if (kc && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); kc.click(); }
+});
+
+// Click actions for this page (called from the main click handler)
+function arHandleAct(act, el){
+  var v = el.getAttribute('data-val');
+  if (act === 'arPgAsOn') {
+    state.arAsOn = v || ''; render();
+  } else if (act === 'arPgChip') {
+    state.arChip = v && state.arChip !== v ? v : ''; _arRerenderMain(false);
+  } else if (act === 'arPgClearAll') {
+    state.arAsOn = ''; state.arSearch = ''; state.arChip = ''; state.arTypes = [];
+    state.filterGl = AR_DEFAULT_GL.slice(); state.arLobs = _arDefLobs();
+    state.filterReps = []; state.filterZones = []; state._regionExpandedZones = false;
+    if (_arRole() !== 'regional manager') state.filterRegions = [];
+    state.arTopOpen = null; state.arGlOpen = false; render();
+  } else if (act === 'arPgZone') {
+    if (!state.arZoneOpen) state.arZoneOpen = {};
+    state.arZoneOpen[v] = !_arZoneIsOpen(v, window._arLastModel);
+    _arRerenderMain(false);
+  } else if (act === 'arPgExpandAll') {
+    state.arZoneOpen = {};
+    (window._arLastModel ? window._arLastModel.zones : []).forEach(function(Z){ state.arZoneOpen[Z.name] = v === '1'; });
+    _arRerenderMain(false);
+  } else if (act === 'arPgSort') {
+    var cur = state.arSort || { key:'net', dir:-1 };
+    state.arSort = cur.key === v ? { key:v, dir:-cur.dir } : { key:v, dir:(v === 'name' ? 1 : -1) };
+    _arRerenderMain(false);
+  } else if (act === 'arPgZoneDrill') {
+    state.arDrill = { zone:v, customer:null, col:el.getAttribute('data-col') || '' };
+    if (state.arChip) {   // Due only / card filter on: the zone's drill-down lists the same customers as the table
+      var _zm = ((window._arLastModel || {}).zones || []).filter(function(Z){ return Z.name === v; })[0];
+      if (_zm) state.arDrill.only = _zm.custList.map(function(C){ return C.name; });
+    }
+    render();
+  } else if (act === 'arPgCust') {
+    var c = (window._arCustIndex || [])[+v];
+    if (c) { state.arDrill = { zone:c.zone, customer:c.customer, col:el.getAttribute('data-col') || '' }; render(); }
+  } else if (act === 'arPgDView') {
+    if (state.arDrill) { state.arDrill.view = v === 'inv' ? 'inv' : 'lob'; render(); }
+  } else if (act === 'arPgDrillClose') {
+    state.arDrill = null; render();
+  } else if (act === 'arPgDSort') {
+    var ds = state.arDrill;
+    if (ds) {
+      var sc = ds.sort && ds.sort.k === v ? ds.sort.dir : 0;
+      ds.sort = sc === 0 ? { k:v, dir:1 } : sc > 0 ? { k:v, dir:-1 } : null;   // A→Z, Z→A, off
+      _arDrillRerender();
+    }
+  } else if (act === 'arPgDFOpen') {
+    if (state.arDrill) {
+      var rc = el.getBoundingClientRect();
+      state.arDrill.menu = state.arDrill.menu && state.arDrill.menu.k === v ? null : { k:v, x:rc.left - 8, y:rc.bottom + 6 };
+      state.arDrill.q = '';
+      _arDrillRerender();
+    }
+  } else if (act === 'arPgDFClose') {
+    if (state.arDrill) { state.arDrill.menu = null; state.arDrill.q = ''; _arDrillRerender(); }
+  } else if (act === 'arPgDFSort') {
+    var dm = state.arDrill;
+    if (dm && dm.menu) { dm.sort = { k:dm.menu.k, dir:+v }; dm.menu = null; dm.q = ''; _arDrillRerender(); }
+  } else if (act === 'arPgDFAll' || act === 'arPgDFClear') {
+    var da = state.arDrill;
+    if (da && da.menu && da.f) { delete da.f[da.menu.k]; if (act === 'arPgDFClear') { da.menu = null; da.q = ''; } _arDrillRerender(); }
+  } else if (act === 'arPgDFPick') {
+    var dp = state.arDrill, vals = window._arDFVals || [], pv2 = vals[+v];
+    if (dp && dp.menu && pv2 !== undefined) {
+      dp.f = dp.f || {};
+      var cur2 = dp.f[dp.menu.k];
+      cur2 = cur2 ? (cur2.indexOf(pv2) > -1 ? cur2.filter(function(x){ return x !== pv2; }) : cur2.concat([pv2]))
+                  : vals.filter(function(x){ return x !== pv2; });
+      if (vals.every(function(x){ return cur2.indexOf(x) > -1; })) delete dp.f[dp.menu.k];
+      else dp.f[dp.menu.k] = cur2;
+      _arDrillRerender();
+    }
+  } else if (act === 'arPgDFReset') {
+    if (state.arDrill) { state.arDrill.f = {}; state.arDrill.menu = null; state.arDrill.q = ''; _arDrillRerender(); }
+  } else if (act === 'arPgDrillExport') {
+    arExportDrill();
+  } else if (act === 'arPgExport') {
+    arExportExcel();
+  } else if (act === 'arPgSlabsToggle') {
+    state.arSlabsOpen = !_arSlabsOpen();
+    try { localStorage.setItem('sar_ar_slabs_open', state.arSlabsOpen ? '1' : '0'); } catch (e) {}
+    if (!state.arSlabsOpen && state.arSort && /^b\d+$/.test(state.arSort.key)) state.arSort = null;
+    _arRerenderMain(false);
+  } else if (act === 'arPgGlToggle') {
+    state.arGlOpen = !state.arGlOpen; state.arTopOpen = null; _arRerenderMain(false);
+  } else if (act === 'arPgGlClose') {
+    state.arGlOpen = false; _arRerenderMain(false);
+  } else if (act === 'arPgTopToggle') {
+    state.arTopOpen = state.arTopOpen === v ? null : v; state.arGlOpen = false; render();
+  } else if (act === 'arPgTopClose') {
+    state.arTopOpen = null; render();
+  } else if (act === 'arPgTopAll') {
+    if (v === 'lob') state.arLobs = [];
+    else if (v === 'ty') state.arTypes = [];
+    else if (v === 'rep') state.filterReps = [];
+    else {
+      // Same as the Filters panel: a Regional Manager's regions are their access, so they stay
+      if (v === 'region' && _arRole() !== 'regional manager') state.filterRegions = [];
+      state.filterZones = []; state._regionExpandedZones = false;
+    }
+    render();
+  } else if (act === 'arPgTopPick') {
+    var cut = (v || '').indexOf('|'), key = v.slice(0, cut), pv = v.slice(cut + 1);
+    var tog = function(list){ list = list || []; return list.indexOf(pv) > -1 ? list.filter(function(x){ return x !== pv; }) : list.concat([pv]); };
+    if (key === 'lob') state.arLobs = tog(state.arLobs);
+    else if (key === 'ty') state.arTypes = tog(state.arTypes);
+    else if (key === 'region') { state.filterRegions = tog(state.filterRegions); state.filterZones = []; state._regionExpandedZones = false; }
+    else if (key === 'zone') { state.filterZones = tog(state.filterZones); state._regionExpandedZones = false; state.filterReps = []; }
+    else if (key === 'rep') state.filterReps = tog(state.filterReps);
+    render();
+  } else if (act === 'arPgTopReset') {
+    state.arLobs = []; state.filterReps = []; state.filterZones = []; state._regionExpandedZones = false;
+    if (_arRole() !== 'regional manager') state.filterRegions = [];
+    state.arAsOn = '';   // the top Clear also clears the Due date
+    state.arTopOpen = null; render();
+  } else if (act === 'arPgGlAll') {
+    state.filterGl = []; _arRerenderMain(false);
+  } else if (act === 'arPgGlPick') {
+    var gv = v || '', curGl = state.filterGl || [];
+    state.filterGl = curGl.indexOf(gv) > -1 ? curGl.filter(function(x){ return x !== gv; }) : curGl.concat([gv]);
+    _arRerenderMain(false);
+  } else if (act === 'arPgBucketOpen') {
+    var saved = arMeta && arMeta.buckets && arMeta.buckets.slabs;
+    var base = Array.isArray(saved) && saved.length === AR_SLAB_COUNT && _arSlabEdges(saved).join() === AR_EDGES.join() ? saved : _arSlabsFromEdges(AR_EDGES);
+    state.arBucketEdit = { slabs: base.map(function(x){ return { on: !!x.on, d: Number(x.d) || 0 }; }), error:'', saving:false };
+    _arRerenderMain(false);
+  } else if (act === 'arPgBucketClose') {
+    if (!(state.arBucketEdit && state.arBucketEdit.saving)) { state.arBucketEdit = null; _arRerenderMain(false); }
+  } else if (act === 'arPgBucketSave') {
+    var me = state.arBucketEdit, bad = me ? _arSlabProblem(me.slabs) : 'nothing to save';
+    if (bad) { if (me) { me.error = bad; _arRerenderMain(false); } }
+    else _arSaveBuckets(me.slabs.map(function(x){ return { on: !!x.on, d: x.on ? Number(x.d) : (Number(x.d) || 0) }; }));
+  } else if (act === 'arPgBucketReset') {
+    if (state.arBucketEdit) {
+      state.arBucketEdit.slabs = AR_DEFAULT_SLABS.map(function(x){ return { on:x.on, d:x.d }; });
+      _arSaveBuckets(state.arBucketEdit.slabs);
+    }
+  } else if (act === 'arPgRetry') {
+    arDataError = ''; render();
+  } else {
+    return false;
+  }
+  return true;
+}
 
 /* ====================== OPERATION PENDENCY ====================== */
 function opPage(){
@@ -8246,7 +9529,7 @@ function render(){
     : '<div style="padding:20px 24px 32px;">'+(state.page==='leaderboard'?'':((state.reportView==='Weekly'||state.reportView==='Quarterly'||state.reportView==='Yearly') ? '' : kpiRow(M)))+(state.page==='leaderboard'?leaderboard():salesTable(M))+'</div>';
   if(state.page==='teams'){ mainEl.style.overflow='hidden'; mainEl.style.padding='0'; mainEl.style.display='flex'; mainEl.style.flexDirection='column'; } else { mainEl.style.overflow=''; mainEl.style.padding=''; mainEl.style.display=''; mainEl.style.flexDirection=''; }
   console.log('[PERF] mainEl.innerHTML took', (performance.now()-_tHtml).toFixed(1)+'ms');
-  document.getElementById('drawer-slot').innerHTML=drawer()+feedbackModal()+orgEditModal()+addUserModal()+(state.pendencyDrill?pendencyDrillDrawer():'');
+  document.getElementById('drawer-slot').innerHTML=drawer()+feedbackModal()+orgEditModal()+addUserModal()+(state.pendencyDrill?pendencyDrillDrawer():'')+(state.arDrill&&state.page==='ar'?arDrillDrawer():'');
   if(scrollTop) mainEl.scrollTop=scrollTop;
   var _newInner=mainEl.querySelector('div[style*="overflow-y:auto"]');
   if(_newInner) _newInner.setAttribute('data-render-key',_curRenderKey);
@@ -9527,9 +10810,24 @@ document.addEventListener('click', function(ev){
   }
 
   var act=el.getAttribute('data-act');
+  if((act==='arPgTopClose' || act==='arPgGlClose') && typeof ev.clientX==='number'){
+    // the click-catcher closes the open menu, then the click goes on to the dropdown underneath
+    el.style.pointerEvents = 'none';
+    var _under = document.elementFromPoint(ev.clientX, ev.clientY), _nx = _under && _under.closest && _under.closest('[data-act]');
+    var _nAct = _nx && _nx.getAttribute('data-act');
+    arHandleAct(act, el);
+    if (_nAct === 'arPgTopToggle' || _nAct === 'arPgGlToggle') {
+      var _nVal = _nx.getAttribute('data-val');
+      var _fresh = _nVal != null ? document.querySelector('[data-act="' + _nAct + '"][data-val="' + _nVal + '"]') : document.querySelector('[data-act="' + _nAct + '"]');
+      if (_fresh) arHandleAct(_nAct, _fresh);
+    }
+    ev.stopPropagation(); ev.preventDefault(); return;
+  }
+  if(act && act.indexOf('arPg')===0 && arHandleAct(act, el)){ ev.stopPropagation(); ev.preventDefault(); return; }
   if(act==='page'){
     ev.stopPropagation(); ev.preventDefault();
     state.page=el.getAttribute('data-val');
+    state.arDrill = null; state.arBucketEdit = null; state.arGlOpen = false;
     // Clear admin search when navigating away
     if(state.adminSearch) { state.adminSearch = ''; }
     render();
@@ -9646,6 +10944,7 @@ document.addEventListener('click', function(ev){
     pending++; reloadAllDrillRows(done);
     pending++; fetchFinanceData(done, true);
     pending++; fetchOpData(done, true);
+    if (arRows || state.page==='ar') { pending++; arDataReady = false; fetchArData(done, true); }
     pending++; fetchOrgData(done, true);
     pending++; fetchUsageData(done, true);
   }
@@ -10946,6 +12245,158 @@ window.addEventListener('load', function() {
   s.src = hubOrigin + '/widget.js';
   s.setAttribute('data-hub-origin', hubOrigin);
   document.body.appendChild(s);
+})();
+</script>
+<style id="ar-port-v1">
+/* Accounts Receivable: same controls and behaviour as the Finance Pendency AR page (04-Dec-2026). AR page only. */
+/* the page area scrolls on the AR page (Ocean's page switch cleared it, so the bottom of the table was cut off) */
+#main-slot:has(> #ar-root){overflow-y:auto!important}
+#ar-root .btnq,#ar-root .ar-search-box,[data-act="arPgTopToggle"],[data-act="arPgGlToggle"],#ar-root .ar-ason{height:32px;box-sizing:border-box}
+#ar-root .btnq,[data-act="arPgTopToggle"],[data-act="arPgGlToggle"]{display:inline-flex;align-items:center;transition:border-color .15s,background .15s,box-shadow .15s}
+#ar-root .btnq:hover,[data-act="arPgTopToggle"]:hover,[data-act="arPgGlToggle"]:hover{border-color:#6488D6!important}
+#ar-root .ar-search-box:focus-within{border-color:#6488D6!important;box-shadow:0 0 0 3px rgba(59,91,219,.12)}
+#ar-root button:focus-visible,#ar-drill button:focus-visible,[data-act="arPgTopToggle"]:focus-visible,#ar-root .ar-kpi-click:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(59,91,219,.25)}
+#ar-root .ar-pill{border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:0 14px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer}
+#ar-root .ar-chip{border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:0 13px;font-size:11.5px;font-weight:700;color:#2C4E82;cursor:pointer;white-space:nowrap;flex-shrink:0}
+#ar-root .ar-chip.on{background:#3B5BDB;border-color:#3B5BDB!important;color:#fff}
+/* Due date */
+#ar-root .ar-ason{display:flex;align-items:center;gap:4px;background:#fff;border:1.5px solid #D8E1F0;border-radius:999px;padding:3px;flex-shrink:0}
+#ar-root .ar-ason-l{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5F7290;padding:0 6px 0 8px}
+#ar-root .ar-ason-b{position:relative;display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:600;color:#2C4E82;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+#ar-root .ar-ason-b:hover{background:#EEF3FB}
+#ar-root .ar-ason-b.on{background:#1D4E73;color:#fff}
+#ar-root .ar-ason-pick input{position:absolute;left:0;bottom:0;width:100%;height:100%;opacity:0;pointer-events:none}
+#ar-root .ar-ason-clr{border:0;background:transparent;color:#5F7290;font-size:13px;font-weight:700;cursor:pointer;padding:3px 8px;border-radius:999px}
+#ar-root .ar-ason-clr:hover{background:#FDECEC;color:#B83A2B}
+/* Filtered line */
+#ar-root .ar-filtered{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:-2px 0 12px;font-size:11px;color:#5B7298}
+#ar-root .ar-filtered-l{font-weight:800;letter-spacing:.04em;text-transform:uppercase;font-size:9.5px;color:#5F7290}
+#ar-root .ar-filtered-t{background:#EEF3FF;color:#2C4E82;border-radius:999px;padding:2px 9px;font-weight:700;white-space:nowrap}
+#ar-root .ar-filtered-x{background:none;border:none;color:#1D5FCC;font-weight:800;font-size:11px;cursor:pointer;padding:2px 4px;border-radius:999px}
+#ar-root .ar-filtered-x:hover{text-decoration:underline}
+/* KPI cards as filters */
+#ar-root .ar-kpi-click{cursor:pointer;transition:box-shadow .15s,border-color .15s,transform .15s}
+#ar-root .ar-kpi-click:hover{border-color:#B7C8EA!important;box-shadow:0 4px 14px rgba(13,43,94,0.10);transform:translateY(-1px)}
+#ar-root .ar-kpi-click.on{border-color:var(--tint)!important;box-shadow:0 0 0 2px var(--tint) inset,0 4px 14px rgba(13,43,94,0.10);background:#fff!important}
+/* Ageing band: Hide sits next to its title */
+#ar-root .ar-band{display:flex;align-items:center;gap:10px;justify-content:flex-start;padding-left:2px}
+/* drill-down window: soft fade + rise once per open; LOB total row stays in view */
+@keyframes ardOvIn{from{opacity:0}to{opacity:1}}
+@keyframes ardWinIn{from{opacity:0;transform:translate(-50%,10px)}to{opacity:1;transform:translateX(-50%)}}
+.ard-ov{animation:ardOvIn .22s ease both}
+.ard-win{animation:ardWinIn .26s cubic-bezier(.22,1,.36,1) both}
+#ard-lob tfoot td,#ard-lob tfoot th{position:sticky;bottom:0;z-index:2;box-shadow:0 -1px 0 #C9D6E8}
+@media (prefers-reduced-motion:reduce){.ard-ov,.ard-win{animation:none}}
+/* loading / empty / error */
+@keyframes arSk{0%{background-position:100% 0}100%{background-position:-100% 0}}
+#ar-root .ar-sk{height:11px;border-radius:6px;background:linear-gradient(90deg,#EEF2F7 0%,#DCE5F0 40%,#EEF2F7 80%);background-size:300% 100%;animation:arSk 1.3s ease-in-out infinite}
+#ar-root .ar-sk-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
+#ar-root .ar-sk-card{background:rgba(255,255,255,.72);border:1px solid #E3EAF4;border-radius:12px;padding:12px}
+#ar-root .ar-sk-table{display:flex;flex-direction:column;gap:14px;background:#fff;border:1px solid #E3EAF4;border-radius:14px;padding:20px 18px}
+#ar-root .ar-sk-note{text-align:center;margin-top:12px;font-size:11.5px;font-weight:600;color:#5F7290}
+#ar-root .ar-state{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:30px 18px;font-size:12.5px;font-weight:600;color:#5F7290;line-height:1.45}
+#ar-root .ar-state::before{content:"i";display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:999px;background:#EEF3FF;color:#3B5BDB;font:800 15px/1 Georgia,serif}
+#ar-root .ar-state-err{color:#7A2E22}
+#ar-root .ar-state-err::before{content:"!";background:#FDECEC;color:#B83A2B;font-family:inherit}
+#ar-root .ar-state b{color:#15233B;font-size:13px}
+#ar-root .ar-state .ar-pill{height:32px;margin-top:4px}
+/* calendar */
+.fp-cal{position:fixed;z-index:9999;width:252px;background:#fff;border-radius:12px;padding:10px 10px 8px;box-shadow:0 12px 36px rgba(13,43,94,0.2),0 0 0 1px rgba(13,43,94,0.07);font-family:inherit}
+.fp-cal-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.fp-cal-t{font-size:12.5px;font-weight:800;color:#15233B}
+.fp-cal-nav{width:26px;height:26px;border-radius:999px;border:1.5px solid #D8E1F0;background:#fff;color:#2C4E82;cursor:pointer;font-weight:800;line-height:1}
+.fp-cal-nav:hover{background:#F5F8FE}
+.fp-cal-g{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.fp-cal-w{font-size:9.5px;font-weight:800;color:#5F7290;text-align:center;padding:3px 0}
+.fp-cal-d{height:30px;border:0;background:none;border-radius:999px;font-size:11.5px;font-weight:600;color:#15233B;cursor:pointer;font-family:inherit}
+.fp-cal-d:hover{background:#F2F6FD}
+.fp-cal-d.out{color:#C4CEDD}.fp-cal-d.today{box-shadow:inset 0 0 0 1.5px #B7C8EA}
+.fp-cal-d.on{background:#1D5FCC;color:#fff}
+.fp-cal-d:disabled{color:#D5DCE6;cursor:default;background:none}
+.fp-cal-f{display:flex;justify-content:space-between;margin-top:6px;padding-top:6px;border-top:1px solid #EEF2F8}
+.fp-cal-f button{border:0;background:none;color:#1D5FCC;font-size:11px;font-weight:800;cursor:pointer;padding:4px 6px;font-family:inherit}
+/* tooltips (AR page and its drill-down) */
+.fp-tip{position:fixed;z-index:10050;max-width:280px;padding:6px 10px;border-radius:10px;background:#15233B;color:#fff;font:600 11.5px/1.35 Inter,system-ui,sans-serif;box-shadow:0 8px 24px -6px rgba(13,43,94,.45);pointer-events:none;opacity:0;transform:translateY(3px);transition:opacity .14s ease,transform .14s ease;white-space:normal}
+.fp-tip.on{opacity:1;transform:none}
+</style>
+<script>
+// Forgiving match for the AR search boxes: case, spaces, dots and dashes ignored; several words, any order
+window.fpMatch = window.fpMatch || function(hay, q){
+  var sq = function(t){ return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); };
+  var words = String(q || '').toLowerCase().trim().split(/\s+/).map(sq).filter(Boolean);
+  if (!words.length) return true;
+  var h = sq(hay);
+  return words.every(function(w){ return h.indexOf(w) > -1; });
+};
+// The dashboard's own calendar (used by the AR "Pick date" only)
+(function(){
+  var box = null, inp = null, view = null;
+  var MON = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  function iso(d){ return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function parse(v){ var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; }
+  function close(){ if (box) { box.remove(); box = null; inp = null; } }
+  function set(v){
+    var el = inp; close();
+    if (!el || el.value === v) return;
+    el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function draw(){
+    var y = view.getFullYear(), m = view.getMonth(), first = new Date(y, m, 1), start = new Date(y, m, 1 - ((first.getDay() + 6) % 7));
+    var cur = inp.value, today = iso(new Date()), min = inp.min || '', max = inp.max || '';
+    var h = '<div class="fp-cal-h"><button class="fp-cal-nav" data-n="-1" aria-label="Previous month">‹</button><span class="fp-cal-t">' + MON[m] + ' ' + y + '</span><button class="fp-cal-nav" data-n="1" aria-label="Next month">›</button></div><div class="fp-cal-g">';
+    ['Mo','Tu','We','Th','Fr','Sa','Su'].forEach(function(w){ h += '<span class="fp-cal-w">' + w + '</span>'; });
+    for (var i = 0; i < 42; i++) {
+      var d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), v = iso(d);
+      var off = (min && v < min) || (max && v > max);
+      h += '<button class="fp-cal-d' + (d.getMonth() !== m ? ' out' : '') + (v === today ? ' today' : '') + (v === cur ? ' on' : '') + '" data-v="' + v + '"' + (off ? ' disabled' : '') + '>' + d.getDate() + '</button>';
+    }
+    var tOff = (min && today < min) || (max && today > max);
+    h += '</div><div class="fp-cal-f"><button data-clear="1">Clear</button>' + (tOff ? '' : '<button data-v="' + today + '">Today</button>') + '</div>';
+    box.innerHTML = h;
+  }
+  window.fpCal = window.fpCal || { open: function(input, anchor){
+    close(); inp = input; view = parse(input.value) || parse(input.min) || new Date(); view.setDate(1);
+    box = document.createElement('div'); box.className = 'fp-cal'; box.setAttribute('role', 'dialog');
+    document.body.appendChild(box); draw();
+    var r = (anchor || input).getBoundingClientRect(), h = box.offsetHeight;
+    box.style.top = (window.innerHeight - r.bottom < h + 12 && r.top > h + 12 ? r.top - h - 6 : r.bottom + 6) + 'px';
+    box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - box.offsetWidth - 8)) + 'px';
+    box.addEventListener('mousedown', function(e){
+      e.preventDefault(); e.stopPropagation();
+      var t = e.target.closest('button'); if (!t || t.disabled) return;
+      if (t.dataset.n) { view.setMonth(view.getMonth() + +t.dataset.n); draw(); }
+      else if (t.dataset.clear) set('');
+      else if (t.dataset.v) set(t.dataset.v);
+    });
+  }, close: close };
+  document.addEventListener('mousedown', function(e){ if (box && !box.contains(e.target)) close(); }, true);
+  document.addEventListener('keydown', function(e){ if (box && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }, true);
+  window.addEventListener('resize', close);
+})();
+// One tooltip style for hover hints on the AR page and its drill-down (other pages keep theirs)
+(function(){
+  var tip = null, cur = null, timer = null;
+  function el(){ if (!tip) { tip = document.createElement('div'); tip.className = 'fp-tip'; document.body.appendChild(tip); } return tip; }
+  function hide(){ clearTimeout(timer); if (tip) tip.classList.remove('on'); if (cur && cur.dataset.fpTip != null && !cur.hasAttribute('title')) cur.setAttribute('title', cur.dataset.fpTip); cur = null; }
+  function show(t, text){
+    var d = el(); d.textContent = text; d.style.left = '0px'; d.style.top = '0px'; d.classList.remove('on');
+    var r = t.getBoundingClientRect(), w = d.offsetWidth, h = d.offsetHeight, vw = innerWidth;
+    var top = r.top - h - 8; if (top < 6) top = r.bottom + 8;
+    d.style.left = Math.max(6, Math.min(vw - w - 6, r.left + r.width / 2 - w / 2)) + 'px'; d.style.top = top + 'px';
+    requestAnimationFrame(function(){ d.classList.add('on'); });
+  }
+  document.addEventListener('mouseover', function(e){
+    var t = e.target && e.target.closest ? e.target.closest('[title]') : null;
+    if (!t || t === cur || !t.closest('#ar-root, #ar-drill')) return;
+    var text = t.getAttribute('title'); if (!text) return;
+    hide(); cur = t; t.dataset.fpTip = text; t.removeAttribute('title');
+    timer = setTimeout(function(){ if (cur === t) show(t, text); }, 350);
+  }, true);
+  document.addEventListener('mouseout', function(e){ if (cur && !cur.contains(e.relatedTarget)) hide(); }, true);
+  ['mousedown', 'wheel', 'keydown'].forEach(function(ev){ document.addEventListener(ev, hide, true); });
+  window.addEventListener('blur', hide);
 })();
 </script>
 </body>
