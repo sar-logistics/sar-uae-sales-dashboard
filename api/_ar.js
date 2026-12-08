@@ -1,43 +1,109 @@
 // ─────────────────────────────────────────────────────────────────
-//  api/_ar.js  —  Accounts Receivable (customer outstanding)
-//  Not a route (leading underscore): required by api/mongo-batch.js.
+// api/_ar.js — Accounts Receivable (customer outstanding) for the
+// SAR UAE (Dubai) sales dashboard.
 //
-//  Source: the "Accounts Receivable" tab of the AR sheet (Logisys OS
-//  report), pushed by the Apps Script in apps-script/arSync.gs as one
-//  document per row that has a non-zero Outstanding (INR):
-//    positive Outstanding → an unpaid invoice
-//    negative Outstanding → On Account (customer paid extra / unmatched;
-//                           adjusted against their next invoice)
+// Not a route (leading underscore): required by api/mongo-batch.js.
 //
-//  A push arrives in chunks. Every chunk carries the same batchId; the
-//  dashboard keeps reading the previous batch until the last chunk lands,
-//  then switches over and the old batch is deleted — so a half-finished
-//  push never shows partial numbers.
+// Source: the "Accounts Receivable" tab of the SAR_UAE AR sheet (the Logisys AR export), pushed by
+// apps-script/arSync.gs with the same rules as the Finance Pendency syncs used for the other countries:
+//   • one document per line with an Organization and a non-zero Outstanding (AED), every column under
+//     its sheet header; customer = Organization; blank Sales Person / LOB filled from the customer's
+//     usual one; invoices carry arStart / arStartKind (the date ageing counts from)
+//       line with a Transaction No.    → an invoice
+//       line without a Transaction No. → On Account (unapplied receipt / credit note)
+//     The "On Account Total" subtotal rows (no Organization) are left out — they would double On Account.
+//   • _dso: true documents — DSO totals per customer / sales person / LOB / location
+//     (dsoDays = Σ days, dsoCount = invoices, paid invoices included)
+//
+// A push arrives in chunks. Every chunk carries the same batchId; the dashboard keeps reading the
+// previous batch until the last chunk lands, then switches over and the old batch is deleted.
+//
+// Overdue Days per invoice = as-on date − (arStart + Credit Days). The UAE sheet has no GL Group
+// column, so arStart is the Trans. Date (no arrival-based ageing).
 // ─────────────────────────────────────────────────────────────────
 
 const AR_COLLECTION = "ar_outstanding";
 const AR_META_ID = "ar_meta";
+const AR_BUCKETS_ID = "ar_buckets"; // _meta doc: overdue bucket limits set by an admin
+
+// GL groups (lower case) whose SEA lines age from arrival (ATA, else ETA) — only used for older
+// pushes without arStart. The UAE sheet has no GL Group column today.
+const SEA_ARRIVAL_GL = ["overseas receivable", "ovr receivable"];
+// GL groups (lower case) whose AIR lines age from departure (ATD, else ETD).
+// The Logic tab ties this to organisations marked Overseas Agent / Sub Agent in the
+// "GL Type Org Mapping" tab; the sync applies that and sends arStart. Fallback only.
+const AIR_DEPARTURE_GL = [];
 
 function normalizeName(name) {
   return String(name || "").split("|")[0].toLowerCase().replace(/\s+/g, " ").trim();
 }
-// The AR report sometimes ends a name with a stray dot ("Akash Vijay Naik.")
-function arNameKey(name) {
-  return normalizeName(name).replace(/\.+$/, "").trim();
+
+// Amounts arrive as sheet strings: "11,243.40 ", "(1,200.00)" (accounting
+// negative), " " or "" → number. Mirrors the client's _arNum().
+function arNum(v) {
+  if (v == null) return 0;
+  if (typeof v === "number") return isFinite(v) ? v : 0;
+  const s = String(v).trim();
+  if (!s) return 0;
+  const neg = s.charAt(0) === "(" || s.indexOf("-") !== -1;
+  const n = parseFloat(s.replace(/[^0-9.]/g, ""));
+  if (!isFinite(n)) return 0;
+  return neg ? -n : n;
+}
+function arStr(v) {
+  return String(v == null ? "" : v).trim();
 }
 
-// Dashboard LOB keys (same as the LOB filter): SEA/AIR/ISOTANK EXPORT/IMPORT,
-// GENERAL for GEN invoices and rows with no LOB.
-function arLobKey(lob, location) {
-  const first = String(lob || "").split("\n")[0].trim().toUpperCase();
-  if (String(location || "").trim().toLowerCase() === "iso tank") {
-    return first.indexOf("IMPORT") > -1 ? "ISOTANK IMPORT" : "ISOTANK EXPORT";
+// UAE LOB key: a line item can repeat its LOB across several lines
+// ("Sea Import\nSea Import"); collapse to one value, upper-cased, so the
+// filter and LOB summary show one "SEA IMPORT" instead of duplicates.
+// A cell with both a SEA and an AIR LOB counts as AIR (same rule as the other countries).
+function arLobKey(lob /*, location */) {
+  const parts = String(lob || "").split(/\s*\n\s*/).map((s) => s.trim()).filter(Boolean);
+  const air = parts.find((s) => /^AIR/i.test(s));
+  if (air && parts.some((s) => /^SEA/i.test(s))) return air.toUpperCase();
+  return (parts[0] || "").toUpperCase();
+}
+
+// UAE sales-person alias: pass-through (no rename table yet). Named export
+// kept for parity with the India module.
+function arAlias(salesPerson) {
+  return salesPerson;
+}
+
+// Dates arrive as "08-08-2026" (day-month-year, ETA/ATA), "04-Dec-2026" (asOn,
+// Trans. Date) or "2026-09-28" → a day number (UTC days) for arithmetic; null if unreadable.
+const MON = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function arDay(sv) {
+  const t = arStr(sv);
+  let m = /^(\d{1,2})[-/ ]([A-Za-z]{3})[A-Za-z]*[-/ ,]+(\d{4})$/.exec(t);
+  if (m) {
+    const mo = MON.indexOf(m[2].toLowerCase());
+    return mo < 0 ? null : Date.UTC(+m[3], mo, +m[1]) / 86400000;
   }
-  if (["SEA EXPORT", "SEA IMPORT", "AIR EXPORT", "AIR IMPORT"].indexOf(first) > -1) return first;
-  return "GENERAL";
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(t);
+  if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31) return Date.UTC(+m[3], +m[2] - 1, +m[1]) / 86400000;
+  m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 : null;
 }
 
-// POST action=arPush  { batchId, rows:[...], first, last, asOn, source }
+// Start date (day number) for ageing / DSO of one sheet row, per the Logic tab.
+// Returns { start, kind } — kind is "ATA" | "ETA" | "ATD" | "ETD" | "Trans. Date" | null.
+function arStart(r) {
+  const lob = arLobKey(r["LOB"]);
+  const gl = arStr(r["GL Group Name"]).toLowerCase();
+  if (/^SEA/.test(lob) && SEA_ARRIVAL_GL.indexOf(gl) > -1) {
+    const ata = arDay(r["ATA"]); if (ata !== null) return { start: ata, kind: "ATA" };
+    const eta = arDay(r["ETA"]); if (eta !== null) return { start: eta, kind: "ETA" };
+  } else if (/^AIR/.test(lob) && AIR_DEPARTURE_GL.indexOf(gl) > -1) {
+    const atd = arDay(r["ATD"]); if (atd !== null) return { start: atd, kind: "ATD" };
+    const etd = arDay(r["ETD"]); if (etd !== null) return { start: etd, kind: "ETD" };
+  }
+  const td = arDay(r["Trans. Date"]);
+  return { start: td, kind: td === null ? null : "Trans. Date" };
+}
+
+// POST action=arPush { batchId, rows:[...], first, last, asOn, source }
 async function arPush(db, body) {
   const batchId = String(body.batchId || "").trim();
   const rows = Array.isArray(body.rows) ? body.rows : [];
@@ -72,84 +138,84 @@ async function arPush(db, body) {
   return { status: 200, json: { success: true, inserted } };
 }
 
-// Sales person → { zone, display } from the Ocean mapping sheet, the same
-// lookup the rest of the dashboard uses (FY27 row preferred; a zone of
-// "Unassigned" doesn't count). Not on the mapping → zone "Cross Sales".
-async function loadRepLookup(db) {
-  let mappingRows = await db.collection("ocean_mapping_sales_targets").find({}).toArray();
-  if (!mappingRows || mappingRows.length === 0) {
-    mappingRows = await db.collection("mapping_sales_targets").find({}).toArray();
-  }
-  const byFy = { FY26: {}, FY27: {} };
-  for (const row of mappingRows) {
-    const norm = arNameKey(row["Sales Rep Name"]);
-    if (!norm) continue;
-    const fy = row._fy === "FY27" ? "FY27" : "FY26";
-    byFy[fy][norm] = {
-      zone: String(row["Zone"] || "Unassigned").trim(),
-      display: String(row["Display Name"] || row["Sales Rep Name"] || "").trim(),
-    };
-  }
-  return function (salesPerson) {
-    const norm = arNameKey(salesPerson);
-    const a = byFy.FY27[norm], b = byFy.FY26[norm];
-    const hit = (a && a.zone && a.zone !== "Unassigned") ? a : (b && b.zone && b.zone !== "Unassigned") ? b : null;
-    return hit ? { zone: hit.zone, display: hit.display || String(salesPerson || "").trim() } : null;
-  };
-}
-
-// Turns pushed rows into the page payload. Columnar, with repeated strings
-// replaced by an index into a dictionary, so ~25k rows stay well under the
-// response size limit.
-function buildArPayload(rows, repLookup, meta) {
-  const dicts = { customer: [], sp: [], zone: [], lob: [], branch: [], location: [], type: [] };
+// Turns pushed sheet rows into the page payload. Columnar, with repeated
+// strings replaced by an index into a dictionary, so the whole open-item set
+// stays well under the response size limit.
+//
+// row = [customer, salesPerson, lob, type, gl, txnNo, transDate,
+//        billAmt, outstanding, overdueDays, due, notDue, ageingDays,
+//        creditDays, onAccount(0/1), startKind, branch, refNo, houseNo, invoiceCurrency]
+// dso = [customer, salesPerson, lob, gl, dsoDays, dsoCount]  (one per DSO group)
+function buildArPayload(rows, meta) {
+  const dicts = { customer: [], sp: [], lob: [], type: [], gl: [] };
   const idx = {};
   Object.keys(dicts).forEach((k) => { idx[k] = new Map(); });
   function code(kind, value) {
-    const v = String(value == null ? "" : value).trim();
+    const v = arStr(value);
     let i = idx[kind].get(v);
     if (i === undefined) { i = dicts[kind].length; dicts[kind].push(v); idx[kind].set(v, i); }
     return i;
   }
-  const num = (v) => { const n = Number(v); return isFinite(n) ? n : 0; };
+  const asOnDay = arDay(meta && meta.asOn);
+  const custOf = (r) => arStr(r["Organization"]) || arStr(r["Customer Name"]);
 
-  // [customer, salesPerson(display), zone, lob, branch, location, type,
-  //  txnNo, transDate, billAmt, outstanding, overdueDays, creditDays, houseNo, jobOwner]
-  // A sales person missing from the mapping keeps their report name, minus the "| INZ05" tag
-  const out = [];
+  const out = [], dso = [];
   for (const r of rows) {
-    const o = num(r.outstanding);
+    if (r._paid === true) continue;
+    if (r._dso === true) {
+      const n = arNum(r.dsoCount);
+      if (n > 0) dso.push([code("customer", custOf(r)), code("sp", arStr(r["Sales Person"]) || "Unassigned"),
+        code("lob", arLobKey(r["LOB"]) || "—"), code("gl", arStr(r["GL Group Name"])), arNum(r.dsoDays), n]);
+      continue;
+    }
+    const org = arStr(r["Organization"]);
+    // No Organization = a subtotal ("On Account Total") or a stray receipt line; "Total" = group subtotal
+    if (!org || org.toLowerCase() === "total") continue;
+    const o = arNum(r["Outstanding (AED)"]);
     if (!o) continue;
-    const rep = repLookup(r.salesPerson);
-    const spName = rep ? rep.display : String(r.salesPerson || "").split("|")[0].replace(/\.+\s*$/, "").trim();
-    let od = r.overdueDays;
-    if (od === null || od === undefined || od === "") {
-      od = (r.ageingDays !== null && r.ageingDays !== undefined && r.ageingDays !== "") ? num(r.ageingDays) - num(r.creditDays) : 0;
+    const txn = arStr(r["Transaction No"]);
+    const oa = !txn ? 1 : 0;
+    const creditDays = arStr(r["Credit Days"]) === "" ? null : arNum(r["Credit Days"]); // 0 distinct from blank
+
+    let od = arNum(r["Overdue Days"]);
+    let kind = null;
+    if (!oa) {
+      let start = arDay(r.arStart);
+      kind = r.arStartKind || null;
+      if (start === null) { const st = arStart(r); start = st.start; kind = st.kind; }   // older pushes
+      if (start !== null && asOnDay !== null) od = asOnDay - start - arNum(creditDays);
     }
     out.push([
-      code("customer", r.customer),
-      code("sp", spName),
-      code("zone", rep ? rep.zone : "Cross Sales"),
-      code("lob", arLobKey(r.lob, r.location)),
-      code("branch", r.branch),
-      code("location", r.location),
-      code("type", r.type),
-      String(r.txnNo || ""),
-      String(r.transDate || ""),
-      num(r.billAmt),
+      code("customer", org),
+      code("sp", arStr(r["Sales Person"]) || "Unassigned"),
+      code("lob", arLobKey(r["LOB"]) || "—"),
+      code("type", r["Type"]),
+      code("gl", arStr(r["GL Group Name"])),
+      txn,
+      arStr(r["Trans. Date"]),
+      arNum(r["Bill Amount (AED)"]),
       o,
-      num(od),
-      r.creditDays === null || r.creditDays === undefined || r.creditDays === "" ? null : num(r.creditDays),
-      String(r.houseNo || ""),
-      String(r.jobOwner || ""),
+      od,
+      arNum(r["Outstanding Due (AED)"]),
+      arNum(r["Outstanding Not Due (AED)"]),
+      arNum(r["Ageing Days"]),
+      creditDays,
+      oa,
+      kind,
+      arStr(r["Branch"]),
+      arStr(r["Reference No."]),
+      arStr(r["House No."]),
+      arStr(r["Invoice Currency"]),
     ]);
   }
+
   return {
     success: true,
     asOn: meta ? meta.asOn || null : null,
     pushedAt: meta ? meta.pushedAt || null : null,
     dicts,
     rows: out,
+    dso,
   };
 }
 
@@ -159,17 +225,96 @@ let arCache = null; // { key, data }
 async function arGet(db, force, deployTs) {
   const meta = await db.collection("_meta").findOne({ _id: AR_META_ID });
   if (!meta || !meta.currentBatch) {
-    return { success: true, asOn: null, pushedAt: null, dicts: null, rows: [], empty: true };
+    return { success: true, asOn: null, pushedAt: null, dicts: null, rows: [], dso: [], empty: true };
   }
   const key = meta.currentBatch + "|" + deployTs;
   if (!force && arCache && arCache.key === key) return arCache.data;
-  const [rows, repLookup] = await Promise.all([
-    db.collection(AR_COLLECTION).find({ _batch: meta.currentBatch }, { projection: { _id: 0, _batch: 0, _insertedAt: 0 } }).toArray(),
-    loadRepLookup(db),
-  ]);
-  const data = buildArPayload(rows, repLookup, meta);
+  const docs = await db
+    .collection(AR_COLLECTION)
+    .find({ _batch: meta.currentBatch, _paid: { $ne: true } }, { projection: { _id: 0, _batch: 0, _insertedAt: 0 } })
+    .toArray();
+  const data = buildArPayload(docs, meta);
   arCache = { key, data };
   return data;
 }
 
-module.exports = { arPush, arGet, buildArPayload, arLobKey, normalizeName };
+// Overdue slabs for everyone: edges = the ticked slabs' days ([15, 30] → 0-15,
+// 15-30, 30+), slabs = all 9 rows as the admin left them ({ on, d }).
+// null = page default.
+async function arBucketsGet(db) {
+  const doc = await db.collection("_meta").findOne({ _id: AR_BUCKETS_ID });
+  return doc && Array.isArray(doc.edges)
+    ? { edges: doc.edges, slabs: doc.slabs || null, updatedBy: doc.updatedBy || null, updatedAt: doc.updatedAt || null }
+    : null;
+}
+
+function validEdges(e) {
+  if (!Array.isArray(e) || e.length < 1 || e.length > 9) return false;
+  for (let i = 0; i < e.length; i++) {
+    if (!Number.isInteger(e[i]) || e[i] < 1 || e[i] > 3650) return false;
+    if (i && e[i] <= e[i - 1]) return false;
+  }
+  return true;
+}
+
+// POST action=arBuckets { edges:[15, 30], slabs:[{ on, d } ×9], by }
+async function arBucketsSave(db, body) {
+  const edges = body && body.edges;
+  if (!validEdges(edges)) return { status: 400, json: { success: false, error: "1 to 9 increasing whole numbers of days (1-3650) required" } };
+  let slabs = body && body.slabs;
+  const okSlabs = Array.isArray(slabs) && slabs.length === 9 &&
+    slabs.every((x) => x && typeof x.on === "boolean" && Number.isInteger(x.d) && x.d >= 0 && x.d <= 3650) &&
+    slabs.filter((x) => x.on).map((x) => x.d).join() === edges.join();
+  if (!okSlabs) slabs = null;
+  const doc = { edges, slabs, updatedBy: String((body && body.by) || "").slice(0, 120) || null, updatedAt: new Date().toISOString() };
+  await db.collection("_meta").updateOne({ _id: AR_BUCKETS_ID }, { $set: doc }, { upsert: true });
+  return { status: 200, json: { success: true, buckets: doc } };
+}
+
+// Detail-view columns: output key → stored field (the AR sheet header, as the
+// sync stores every column verbatim).
+const AR_DETAIL_FIELDS = [
+  ["ref", "Reference No."],
+  ["master", "Master No."],
+  ["shipper", "Shipper Name"],
+  ["consignee", "Consignee Name"],
+  ["custName", "Customer Name"],
+  ["consol", "Consol No"],
+  ["collExec", "Collection Executive"],
+  ["loadPort", "Load Port"],
+  ["por", "Place Of Receipt"],
+  ["dischargePort", "Discharge Port"],
+  ["pod", "Place Of Delivery"],
+  ["origin", "Origin Port"],
+  ["dest", "Dest Port"],
+  ["vessel", "Vessel/Carrier Details"],
+  ["container", "Container No."],
+  ["receiptDate", "Receipt Date"],
+];
+
+// action=arDetail → detail columns for some customers' lines.
+// GET ?customer=… (one) or POST { customers:[…] } (up to 2000).
+// Rows: [customer, txnNo, houseNo, outstanding, ...AR_DETAIL_FIELDS values]
+async function arDetail(db, customers) {
+  const names = [...new Set((Array.isArray(customers) ? customers : [customers]).map((c) => String(c || "").trim()).filter(Boolean))];
+  if (!names.length) return { status: 400, json: { success: false, error: "customer required" } };
+  if (names.length > 2000) return { status: 400, json: { success: false, error: "too many customers" } };
+  const fields = AR_DETAIL_FIELDS.map((f) => f[0]);
+  const meta = await db.collection("_meta").findOne({ _id: AR_META_ID });
+  if (!meta || !meta.currentBatch) return { status: 200, json: { success: true, fields, rows: [] } };
+  const projection = { _id: 0, "Customer Name": 1, Organization: 1, "Transaction No": 1, "House No.": 1, "Outstanding (AED)": 1 };
+  AR_DETAIL_FIELDS.forEach((f) => { projection[f[1]] = 1; });
+  const docs = await db.collection(AR_COLLECTION).find(
+    { _batch: meta.currentBatch, _paid: { $ne: true }, _dso: { $ne: true } },
+    { projection }
+  ).toArray();
+  const s = (v) => String(v == null ? "" : v).trim();
+  const rows = docs
+    .map((d) => ({ cust: s(d.Organization) || s(d["Customer Name"]) || "On Account", d }))
+    .filter((x) => names.indexOf(x.cust) > -1)
+    .map((x) => [x.cust, s(x.d["Transaction No"]), s(x.d["House No."]), arNum(x.d["Outstanding (AED)"])]
+      .concat(AR_DETAIL_FIELDS.map((f) => s(x.d[f[1]]))));
+  return { status: 200, json: { success: true, fields, rows } };
+}
+
+module.exports = { arPush, arGet, arBucketsGet, arBucketsSave, arDetail, buildArPayload, arLobKey, arStart, arDay, normalizeName };
