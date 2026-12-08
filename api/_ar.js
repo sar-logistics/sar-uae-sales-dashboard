@@ -225,7 +225,7 @@ let arCache = null; // { key, data }
 async function arGet(db, force, deployTs) {
   const meta = await db.collection("_meta").findOne({ _id: AR_META_ID });
   if (!meta || !meta.currentBatch) {
-    return { success: true, asOn: null, pushedAt: null, dicts: null, rows: [], dso: [], empty: true };
+    return { success: true, asOn: null, pushedAt: null, dicts: null, rows: [], dso: [], buckets: await arBucketsGet(db), empty: true };
   }
   const key = meta.currentBatch + "|" + deployTs;
   if (!force && arCache && arCache.key === key) return arCache.data;
@@ -234,6 +234,7 @@ async function arGet(db, force, deployTs) {
     .find({ _batch: meta.currentBatch, _paid: { $ne: true } }, { projection: { _id: 0, _batch: 0, _insertedAt: 0 } })
     .toArray();
   const data = buildArPayload(docs, meta);
+  data.buckets = await arBucketsGet(db);   // overdue slabs an admin saved (null = page default)
   arCache = { key, data };
   return data;
 }
@@ -268,6 +269,7 @@ async function arBucketsSave(db, body) {
   if (!okSlabs) slabs = null;
   const doc = { edges, slabs, updatedBy: String((body && body.by) || "").slice(0, 120) || null, updatedAt: new Date().toISOString() };
   await db.collection("_meta").updateOne({ _id: AR_BUCKETS_ID }, { $set: doc }, { upsert: true });
+  arCache = null;   // the next action=ar carries the new slabs
   return { status: 200, json: { success: true, buckets: doc } };
 }
 
@@ -290,6 +292,11 @@ const AR_DETAIL_FIELDS = [
   ["vessel", "Vessel/Carrier Details"],
   ["container", "Container No."],
   ["receiptDate", "Receipt Date"],
+  ["etd", "ETD"],
+  ["eta", "ETA"],
+  ["atd", "ATD"],
+  ["ata", "ATA"],
+  ["refNo2", "Ref No."],
 ];
 
 // action=arDetail → detail columns for some customers' lines.
