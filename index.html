@@ -2819,6 +2819,7 @@ function sidebarNav(){
       +'<div style="height:1px;background:rgba(255,255,255,0.07);margin:7px 6px;"></div>'
       +navItem('Operation Pendency',state.page==='op',IC.clip,'page','op')
       +navItem('Finance Pendency',state.page==='finance',IC.dollar,'page','finance')
+      +navItem('Accounts Receivable',state.page==='ar',IC.clip,'page','ar')
     +'</div>'
     +(canSeeAdmin ? ('<div style="font-size:9px;font-weight:700;letter-spacing:0.1em;color:rgba(255,255,255,0.3);padding:12px 8px 5px;text-transform:uppercase;">Admin</div>'
     +'<div style="display:flex;flex-direction:column;gap:1px;">'
@@ -2878,7 +2879,7 @@ function topbar(){
     // ── SINGLE ROW: View / Dates / Currency / Rate / Filters / Refresh → Feedback / Sign Out ──
     +'<div style="display:flex;align-items:center;gap:10px;padding:7px 16px 7px;overflow:visible;background:linear-gradient(180deg,#F9FBFE,#F2F6FB);">'
       // Report View dropdown — hidden on non-data pages
-      +(['usage','teams','admin','org'].indexOf(state.page) >= 0 ? '' : '<div style="position:relative;display:inline-block;flex-shrink:0;">'
+      +(['usage','teams','admin','org','ar'].indexOf(state.page) >= 0 ? '' : '<div style="position:relative;display:inline-block;flex-shrink:0;">'
         +'<div data-act="toggleViewDrop" style="display:flex;align-items:center;gap:7px;background:#FFFFFF;border-radius:999px;padding:8px 14px;font-size:12px;font-weight:700;color:#0D2B5E;cursor:pointer;user-select:none;transition:box-shadow 0.15s;white-space:nowrap;border:1.5px solid #D8E1F0;box-shadow:'+pillShadow+';'+(state.viewDropOpen?'box-shadow:0 0 0 2px #1D5FCC40,'+pillShadow+';':'')+'">'
           +'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="'+(state.viewDropOpen?'#1D5FCC':'#7C93B8')+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 10h18M8 2v4M16 2v4"/></svg>'
           +state.reportView+' View'
@@ -2898,7 +2899,7 @@ function topbar(){
           : '')
       +'</div>')
       // ── View-specific date selector ──────────────────────────────────────
-      +(['usage','teams','admin','org'].indexOf(state.page) >= 0 ? '' : (function(){
+      +(['usage','teams','admin','org','ar'].indexOf(state.page) >= 0 ? '' : (function(){
         var v = state.reportView;
         var ps = pillShadow;
 
@@ -3090,7 +3091,7 @@ function topbar(){
       // Filters — Sales Rep gets an LOB-only panel (no region/zone/rep: RLS
       // already limits them to their own data) and no button on Customers/
       // Agents/Tradelane, which have no LOB filter.
-      +(['admin','usage','org','teams'].indexOf(state.page) >= 0 || ((currentUser && (currentUser.role||'').toLowerCase().trim()==='sales rep') && ['customers','agents','tradelane'].indexOf(state.page) >= 0) ? '' : (function(){
+      +(['admin','usage','org','teams','ar'].indexOf(state.page) >= 0 || ((currentUser && (currentUser.role||'').toLowerCase().trim()==='sales rep') && ['customers','agents','tradelane'].indexOf(state.page) >= 0) ? '' : (function(){
         var _isInsightPg = ['customers','agents','tradelane'].indexOf(state.page) >= 0;
         var activeCount = (_isInsightPg ? 0 : state.filterLobs.length) + state.filterReps.length + (state.filterZones||[]).length + (state.filterRegions||[]).length;
         var isFOpen = state.filtersOpen;
@@ -3251,7 +3252,7 @@ var zoneSection = sectionHeader('Zones', (state.filterZones||[]).length, zoneOpe
       +'<div style="flex:1;"></div>'
       +'<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'
         +'<button data-act="feedbackOpen" class="btnq" style="display:flex;align-items:center;gap:5px;background:#FFFFFF;border:none;border-radius:999px;padding:6px 12px;font-size:11px;font-weight:700;color:#3C5275;cursor:pointer;white-space:nowrap;border:1.5px solid #D8E1F0;box-shadow:'+pillShadow+';"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Feedback</button>'
-        +(['usage','teams','admin','org'].indexOf(state.page) >= 0 ? '' : '<button data-act="refreshData" id="refresh-btn" class="btnq" style="display:flex;align-items:center;gap:6px;background:linear-gradient(135deg,'+BRAND_A1+','+BRAND_A2+');border:none;border-radius:999px;padding:7px 14px;font-size:11.5px;font-weight:700;color:#FFFFFF;cursor:pointer;transition:box-shadow 0.15s,transform 0.15s;white-space:nowrap;box-shadow:0 2px 6px '+BRAND_A2+'45,0 1px 2px '+BRAND_A2+'30;"><svg id="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.5s ease;flex-shrink:0;"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>Refresh</button>')
+        +(['usage','teams','admin','org','ar'].indexOf(state.page) >= 0 ? '' : '<button data-act="refreshData" id="refresh-btn" class="btnq" style="display:flex;align-items:center;gap:6px;background:linear-gradient(135deg,'+BRAND_A1+','+BRAND_A2+');border:none;border-radius:999px;padding:7px 14px;font-size:11.5px;font-weight:700;color:#FFFFFF;cursor:pointer;transition:box-shadow 0.15s,transform 0.15s;white-space:nowrap;box-shadow:0 2px 6px '+BRAND_A2+'45,0 1px 2px '+BRAND_A2+'30;"><svg id="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.5s ease;flex-shrink:0;"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>Refresh</button>')
         +'<button data-act="logoutUser" class="btnq" title="Logout" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;background:#FFFFFF;border:1.5px solid #E2E8F0;border-radius:50%;cursor:pointer;transition:border-color 0.15s,box-shadow 0.15s;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>'
       +'</div>'
     +'</div>'
@@ -5774,6 +5775,246 @@ function financePage(){
 }
 
 
+/* ====================== ACCOUNTS RECEIVABLE ====================== */
+// Customer outstanding from the "SAR_UAE - Accounts Receivable" sheet, pushed by apps-script/arSync.gs
+// (Finance Pendency rules) and read back server-aggregated via /api/mongo-batch?action=ar.
+// Amounts are AED; the page's currency switch shows them in USD (÷ state.rate) or AED.
+//   Net = Not Due + Overdue + On Account. An invoice with Overdue Days > 0 is Overdue, else Not Due;
+//   a line with no Transaction No is On Account. Avg DSO = Σ days ÷ invoices from the sync's DSO
+//   totals (paid invoices included).
+var arData = null, arDataReady = false, arDataLoading = false, arDataError = '';
+var arState = { search: '', open: {}, sort: 'net', dir: -1 };
+var AR_UAE_EDGES = [15, 30, 45, 60, 90, 120, 180];
+var AR_UAE_SLABS = (function(){
+  var out = [];
+  for (var i = 0; i <= AR_UAE_EDGES.length; i++) {
+    var lo = i ? AR_UAE_EDGES[i-1] : 0, hi = i < AR_UAE_EDGES.length ? AR_UAE_EDGES[i] : Infinity;
+    out.push({ key: 's' + i, label: hi === Infinity ? lo + '+' : (i ? lo : 1) + '–' + hi, max: hi });
+  }
+  return out;
+})();
+var AR_UAE_RAMP = ['#C98A12','#C47A14','#BD6A18','#B55A1B','#AC4B1E','#A23D20','#962F22','#882224'];
+
+function _arUaeNum(v){ if (v == null) return 0; if (typeof v === 'number') return isFinite(v) ? v : 0;
+  var s = String(v).trim(); if (!s) return 0; var neg = s.charAt(0) === '(' || s.indexOf('-') !== -1;
+  var n = parseFloat(s.replace(/[^0-9.]/g, '')); return isFinite(n) ? (neg ? -n : n) : 0; }
+function _arUaeEsc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function _arUaeSlabOf(od){ for (var i = 0; i < AR_UAE_SLABS.length; i++) if (od <= AR_UAE_SLABS[i].max) return AR_UAE_SLABS[i].key; return AR_UAE_SLABS[AR_UAE_SLABS.length-1].key; }
+
+// Whole-number money in the page currency; negatives in brackets (credits / On Account)
+function _arUaeMoney(v){
+  var x = state.currency === 'USD' ? (v || 0) / (state.rate || 3.6725) : (v || 0);
+  var r = Math.round(Math.abs(x));
+  if (!r) return '<span style="color:#C7D0DD;">–</span>';
+  var s = (state.currency === 'USD' ? '$' : 'AED ') + r.toLocaleString('en-US');
+  return x < 0 ? '(' + s + ')' : s;
+}
+function _arUaeMoneyShort(v){ var t = fmtCur(Math.abs(v || 0)); return v < 0 ? '(' + t + ')' : t; }
+
+// payload.rows = [customer, sp, lob, type, gl, txn, tdate, bill, out, od, due, ndue, ageing, credit, oa,
+//                 startKind, branch, refNo, houseNo, invoiceCurrency]; payload.dso = [customer, sp, lob, gl, days, count]
+function _arUaeDecode(p){
+  var D = p.dicts || {}, pick = function(d, i){ return (d && d[i] != null) ? d[i] : ''; };
+  var rows = (p.rows || []).map(function(r){ return {
+    customer: pick(D.customer, r[0]) || 'On Account', sales: pick(D.sp, r[1]) || 'Unassigned', lob: pick(D.lob, r[2]) || '',
+    type: pick(D.type, r[3]), txn: String(r[5] || ''), tdate: String(r[6] || ''), bill: _arUaeNum(r[7]), out: _arUaeNum(r[8]),
+    od: _arUaeNum(r[9]), credit: r[13] == null ? null : _arUaeNum(r[13]), oa: !!r[14],
+    branch: String(r[16] || ''), ref: String(r[17] || ''), house: String(r[18] || ''), cur: String(r[19] || '') }; });
+  var dso = {};
+  (p.dso || []).forEach(function(g){ var c = pick(D.customer, g[0]) || 'On Account';
+    var x = dso[c] || (dso[c] = { days: 0, n: 0 }); x.days += _arUaeNum(g[4]); x.n += _arUaeNum(g[5]); });
+  return { asOn: p.asOn || null, pushedAt: p.pushedAt || null, rows: rows, dso: dso, empty: !!p.empty };
+}
+
+function fetchArData(cb, force){
+  if (arDataLoading) return;
+  arDataLoading = true; arDataError = '';
+  fetch('/api/mongo-batch?action=ar' + (force ? '&force=1' : ''))
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d || !d.success) throw new Error((d && (d.error || d.detail)) || 'AR data failed to load');
+      arData = _arUaeDecode(d); arDataReady = true;
+    })
+    .catch(function(e){ arDataError = e.message || String(e); arDataReady = true; })
+    .then(function(){ arDataLoading = false; if (cb) cb(); });
+}
+
+function _arUaeAgg(lines){
+  var a = { net: 0, due: 0, nd: 0, oa: 0, inv: 0, maxOd: 0, slab: {} };
+  AR_UAE_SLABS.forEach(function(s){ a.slab[s.key] = 0; });
+  lines.forEach(function(r){
+    a.net += r.out;
+    if (r.oa) { a.oa += r.out; return; }
+    a.inv++;
+    if (r.od > 0) { a.due += r.out; a.slab[_arUaeSlabOf(r.od)] += r.out; if (r.out > 0 && r.od > a.maxOd) a.maxOd = r.od; }
+    else a.nd += r.out;
+  });
+  return a;
+}
+function _arUaeDsoTxt(x){ if (!x || !x.n) return '<span style="color:#C7D0DD;">–</span>';
+  var d = Math.round(x.days / x.n);
+  return '<span title="Average DSO: ' + (x.days / x.n).toFixed(1) + ' days over ' + x.n + ' invoices (paid ones included)">' + d + '</span>'; }
+
+function _arUaeCustomers(){
+  var q = arState.search.trim().toLowerCase(), by = {}, order = [];
+  arData.rows.forEach(function(r){
+    if (q && (r.customer + ' ' + r.txn + ' ' + r.branch + ' ' + r.ref + ' ' + r.house).toLowerCase().indexOf(q) === -1) return;
+    if (!by[r.customer]) { by[r.customer] = []; order.push(r.customer); }
+    by[r.customer].push(r);
+  });
+  var list = order.map(function(c){
+    var lines = by[c], bc = {};
+    lines.forEach(function(r){ if (r.branch) bc[r.branch] = (bc[r.branch] || 0) + 1; });
+    var branch = Object.keys(bc).sort(function(x, y){ return bc[y] - bc[x]; })[0] || '';
+    return { name: c, lines: lines, agg: _arUaeAgg(lines), dso: arData.dso[c] || null, branch: branch };
+  });
+  var k = arState.sort, dir = arState.dir;
+  var val = function(c){ return k === 'name' ? c.name.toLowerCase() : k === 'dso' ? (c.dso && c.dso.n ? c.dso.days / c.dso.n : -1)
+    : k === 'oldest' ? c.agg.maxOd : (c.agg[k] || 0); };
+  list.sort(function(a, b){ var x = val(a), y = val(b); return x < y ? -dir : x > y ? dir : 0; });
+  return list;
+}
+
+function _arUaeKpi(label, value, sub, color){
+  return '<div style="flex:1;min-width:150px;background:#FFFFFF;border:1px solid #E3EAF4;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(13,43,94,0.05);">'
+    + '<div style="font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#7C8DA6;">' + label + '</div>'
+    + '<div style="font-family:\'DM Mono\',monospace;font-size:19px;font-weight:600;color:' + (color || '#0D2B5E') + ';margin-top:4px;white-space:nowrap;">' + value + '</div>'
+    + (sub ? '<div style="font-size:10.5px;color:#94A3B8;font-weight:600;margin-top:2px;">' + sub + '</div>' : '')
+    + '</div>';
+}
+
+function _arUaeTable(){
+  var custs = _arUaeCustomers();
+  var all = []; custs.forEach(function(c){ all = all.concat(c.lines); });
+  var G = _arUaeAgg(all), gd = { days: 0, n: 0 };
+  custs.forEach(function(c){ if (c.dso) { gd.days += c.dso.days; gd.n += c.dso.n; } });
+  if (!arState.search.trim()) { gd = { days: 0, n: 0 }; Object.keys(arData.dso).forEach(function(c){ gd.days += arData.dso[c].days; gd.n += arData.dso[c].n; }); }
+  var th = 'position:sticky;top:0;z-index:2;background:#F1F5FB;color:#41557A;font-size:10.5px;font-weight:800;padding:9px 10px;border-bottom:1px solid #DCE4F0;white-space:nowrap;cursor:pointer;user-select:none;';
+  var num = 'font-family:\'DM Mono\',monospace;font-size:11.5px;text-align:right;padding:8px 10px;white-space:nowrap;';
+  var arrow = function(k){ return arState.sort === k ? (arState.dir < 0 ? ' ▾' : ' ▴') : ''; };
+  var head = '<tr>'
+    + '<th onclick="arSortBy(\'name\')" style="' + th + 'text-align:left;min-width:260px;">Customer' + arrow('name') + '</th>'
+    + '<th style="' + th + 'text-align:left;cursor:default;">Branch</th>'
+    + '<th onclick="arSortBy(\'net\')" style="' + th + 'text-align:right;background:#E4ECF8;color:#0D2B5E;">Net Outstanding' + arrow('net') + '</th>'
+    + '<th onclick="arSortBy(\'nd\')" style="' + th + 'text-align:right;background:#E6F5EC;color:#0F7048;">Not Due' + arrow('nd') + '</th>'
+    + '<th onclick="arSortBy(\'due\')" style="' + th + 'text-align:right;background:#FBE4E1;color:#8E1F1B;">Overdue' + arrow('due') + '</th>'
+    + AR_UAE_SLABS.map(function(s, i){ return '<th style="' + th + 'text-align:right;cursor:default;color:' + AR_UAE_RAMP[i] + ';">' + s.label + 'd</th>'; }).join('')
+    + '<th onclick="arSortBy(\'oa\')" style="' + th + 'text-align:right;background:#FBF1DA;color:#7A510E;">On Account' + arrow('oa') + '</th>'
+    + '<th onclick="arSortBy(\'dso\')" style="' + th + 'text-align:right;">Avg DSO' + arrow('dso') + '</th>'
+    + '<th onclick="arSortBy(\'oldest\')" style="' + th + 'text-align:right;">Oldest (days)' + arrow('oldest') + '</th>'
+    + '</tr>';
+  var cells = function(a, dso, bold){
+    var w = bold ? 'font-weight:700;' : '';
+    return '<td style="' + num + w + 'color:#0D2B5E;background:rgba(228,236,248,0.35);">' + _arUaeMoney(a.net) + '</td>'
+      + '<td style="' + num + w + 'color:#0F7048;">' + _arUaeMoney(a.nd) + '</td>'
+      + '<td style="' + num + w + 'color:#8E1F1B;">' + _arUaeMoney(a.due) + '</td>'
+      + AR_UAE_SLABS.map(function(s, i){ return '<td style="' + num + w + 'color:' + AR_UAE_RAMP[i] + ';">' + _arUaeMoney(a.slab[s.key]) + '</td>'; }).join('')
+      + '<td style="' + num + w + 'color:#7A510E;">' + _arUaeMoney(a.oa) + '</td>'
+      + '<td style="' + num + w + 'color:#41557A;">' + _arUaeDsoTxt(dso) + '</td>'
+      + '<td style="' + num + w + 'color:' + (a.maxOd > 90 ? '#A3331C' : '#41557A') + ';">' + (a.maxOd || '<span style="color:#C7D0DD;">–</span>') + '</td>';
+  };
+  var ncol = 8 + AR_UAE_SLABS.length;
+  var body = '<tr style="background:#F7F9FD;"><td style="padding:9px 10px;font-size:12px;font-weight:800;color:#0D2B5E;">Grand Total · ' + custs.length + ' customers</td><td></td>' + cells(G, gd, true) + '</tr>';
+  window._arUaeShown = custs;
+  custs.forEach(function(c, i){
+    var open = !!arState.open[c.name];
+    body += '<tr onclick="arToggleCust(' + i + ')" style="cursor:pointer;border-top:1px solid #EEF2F8;" onmouseover="this.style.background=\'#F7FAFF\'" onmouseout="this.style.background=\'\'">'
+      + '<td style="padding:8px 10px;font-size:11.5px;font-weight:600;color:#15233B;"><span style="display:inline-block;width:12px;color:#7C8DA6;">' + (open ? '▾' : '▸') + '</span>' + _arUaeEsc(c.name)
+      + ' <span style="font-size:10px;color:#94A3B8;font-weight:600;">(' + c.agg.inv + ' inv)</span></td>'
+      + '<td style="padding:8px 10px;font-size:11px;color:#5B6B85;white-space:nowrap;">' + _arUaeEsc(c.branch) + '</td>'
+      + cells(c.agg, c.dso, false) + '</tr>';
+    if (open) body += '<tr><td colspan="' + ncol + '" style="padding:0 10px 12px 30px;background:#FBFCFE;">' + _arUaeLines(c.lines) + '</td></tr>';
+  });
+  if (!custs.length) body += '<tr><td colspan="' + ncol + '" style="padding:30px;text-align:center;color:#8A9AB5;font-size:12px;font-weight:600;">No outstanding for this search.</td></tr>';
+  return '<div style="overflow:auto;max-height:calc(100vh - 330px);border:1px solid #E3EAF4;border-radius:12px;background:#FFFFFF;">'
+    + '<table style="border-collapse:collapse;width:100%;"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function _arUaeLines(lines){
+  var th = 'font-size:10px;font-weight:800;color:#5B6B85;padding:6px 8px;border-bottom:1px solid #E3EAF4;white-space:nowrap;text-align:left;';
+  var td = 'font-size:11px;color:#15233B;padding:5px 8px;white-space:nowrap;';
+  var nm = td + 'font-family:\'DM Mono\',monospace;text-align:right;';
+  var sorted = lines.slice().sort(function(a, b){ return (b.oa ? -1 : b.od) - (a.oa ? -1 : a.od); });
+  return '<table style="border-collapse:collapse;margin-top:6px;min-width:760px;"><thead><tr>'
+    + '<th style="' + th + '">Transaction No</th><th style="' + th + '">Trans. Date</th><th style="' + th + '">Reference / House No</th>'
+    + '<th style="' + th + '">Branch</th><th style="' + th + '">Inv. Cur</th><th style="' + th + 'text-align:right;">Bill Amount</th>'
+    + '<th style="' + th + 'text-align:right;">Outstanding</th><th style="' + th + 'text-align:right;">Overdue Days</th><th style="' + th + '">Status</th></tr></thead><tbody>'
+    + sorted.map(function(r){
+        var st = r.oa ? '<span style="color:#7A510E;font-weight:700;">On Account</span>'
+          : r.od > 0 ? '<span style="color:#8E1F1B;font-weight:700;">Overdue</span>' : '<span style="color:#0F7048;font-weight:700;">Not Due</span>';
+        return '<tr style="border-top:1px solid #F0F3F8;"><td style="' + td + '">' + (_arUaeEsc(r.txn) || '<span style="color:#94A3B8;">' + _arUaeEsc(r.type || '—') + '</span>') + '</td>'
+          + '<td style="' + td + '">' + _arUaeEsc(r.tdate) + '</td>'
+          + '<td style="' + td + '">' + _arUaeEsc([r.ref, r.house].filter(Boolean).join(' / ')) + '</td>'
+          + '<td style="' + td + '">' + _arUaeEsc(r.branch) + '</td>'
+          + '<td style="' + td + '">' + _arUaeEsc(r.cur) + '</td>'
+          + '<td style="' + nm + '">' + _arUaeMoney(r.bill) + '</td>'
+          + '<td style="' + nm + 'font-weight:700;">' + _arUaeMoney(r.out) + '</td>'
+          + '<td style="' + nm + (r.od > 0 && !r.oa ? 'color:#A3331C;' : '') + '">' + (r.oa ? '–' : r.od) + '</td>'
+          + '<td style="' + td + '">' + st + '</td></tr>';
+      }).join('')
+    + '</tbody></table>';
+}
+
+function arPage(){
+  if (!arDataReady) {
+    if (!arDataLoading) fetchArData(function(){ render(); });
+    return '<div style="display:flex;align-items:center;justify-content:center;height:260px;gap:12px;">'
+      + '<div style="width:18px;height:18px;border:2.5px solid #1D5FCC;border-top-color:transparent;border-radius:50%;animation:spin 0.7s linear infinite;"></div>'
+      + '<div style="font-size:12px;color:#64748B;font-weight:600;">Loading accounts receivable…</div></div>';
+  }
+  if (arDataError) return '<div style="padding:40px 24px;text-align:center;color:#A3331C;font-size:12.5px;font-weight:600;">Couldn\'t load accounts receivable: ' + _arUaeEsc(arDataError)
+    + ' <button onclick="arReload()" style="margin-left:8px;border:1px solid #D8E1F0;background:#fff;border-radius:7px;padding:4px 10px;font-size:11px;font-weight:700;color:#1E3A66;cursor:pointer;">Retry</button></div>';
+  if (!arData.rows.length) return '<div style="padding:40px 24px;text-align:center;color:#8A9AB5;font-size:12.5px;font-weight:600;">No receivable data has been pushed yet. Run syncAR_UAE in the "SAR_UAE - Accounts Receivable" sheet.</div>';
+
+  var G = _arUaeAgg(arData.rows), gd = { days: 0, n: 0 }, nc = 0;
+  Object.keys(arData.dso).forEach(function(c){ gd.days += arData.dso[c].days; gd.n += arData.dso[c].n; });
+  var seen = {}; arData.rows.forEach(function(r){ if (!seen[r.customer]) { seen[r.customer] = 1; nc++; } });
+  var pushed = arData.pushedAt ? new Date(arData.pushedAt) : null;
+  var pushedTxt = pushed && !isNaN(pushed) ? pushed.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+
+  // Ageing mix bar: Not Due + overdue slabs (positive amounts only)
+  var parts = [{ label: 'Not Due', v: Math.max(G.nd, 0), c: '#22A06B' }].concat(AR_UAE_SLABS.map(function(s, i){ return { label: s.label + ' days', v: Math.max(G.slab[s.key], 0), c: AR_UAE_RAMP[i] }; }));
+  var tot = parts.reduce(function(x, p){ return x + p.v; }, 0) || 1;
+  var bar = '<div style="display:flex;height:12px;border-radius:999px;overflow:hidden;background:#EEF2F8;">'
+    + parts.map(function(p){ return p.v ? '<div title="' + p.label + ': ' + _arUaeMoneyShort(p.v).replace(/"/g, '') + ' (' + (p.v / tot * 100).toFixed(1) + '%)" style="width:' + (p.v / tot * 100) + '%;background:' + p.c + ';"></div>' : ''; }).join('') + '</div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:7px;">' + parts.map(function(p){ return '<span style="display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:#5B6B85;font-weight:600;">'
+      + '<span style="width:8px;height:8px;border-radius:2px;background:' + p.c + ';"></span>' + p.label + ' <b style="color:#15233B;font-family:\'DM Mono\',monospace;font-weight:600;">' + (p.v / tot * 100).toFixed(0) + '%</b></span>'; }).join('') + '</div>';
+
+  return '<div style="padding:16px 24px 28px;">'
+    + '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">'
+      + '<div><div style="font-size:17px;font-weight:800;color:#0D2B5E;">Accounts Receivable</div>'
+      + '<div style="font-size:11px;color:#7C8DA6;font-weight:600;margin-top:2px;">As on ' + _arUaeEsc(arData.asOn || '—') + (pushedTxt ? ' · updated ' + pushedTxt : '')
+      + ' · figures in ' + (state.currency === 'USD' ? 'USD (AED ÷ ' + state.rate.toFixed(4).replace(/0+$/, '') + ')' : 'AED') + '</div></div>'
+      + '<div style="display:flex;gap:8px;align-items:center;">'
+        + '<input id="ar-search" type="search" placeholder="Search customer, invoice, branch…" value="' + _arUaeEsc(arState.search) + '" oninput="arSearchInput(this.value)" style="width:260px;border:1.5px solid #D8E1F0;border-radius:999px;padding:7px 14px;font-size:11.5px;outline:none;color:#15233B;" />'
+        + '<button onclick="arExpandAll()" style="border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:6px 12px;font-size:11px;font-weight:700;color:#1E3A66;cursor:pointer;white-space:nowrap;">' + (Object.keys(arState.open).length ? 'Collapse all' : 'Expand all') + '</button>'
+        + '<button onclick="arReload()" title="Reload" style="border:1.5px solid #D8E1F0;background:#fff;border-radius:999px;padding:6px 10px;font-size:11px;font-weight:700;color:#1E3A66;cursor:pointer;">↻</button>'
+      + '</div></div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">'
+      + _arUaeKpi('Net Outstanding', _arUaeMoneyShort(G.net), nc + ' customers · ' + G.inv + ' invoices')
+      + _arUaeKpi('Overdue', _arUaeMoneyShort(G.due), ((G.due + G.nd) ? (G.due / (G.due + G.nd) * 100).toFixed(0) : 0) + '% of invoice outstanding', '#8E1F1B')
+      + _arUaeKpi('Not Due', _arUaeMoneyShort(G.nd), '', '#0F7048')
+      + _arUaeKpi('On Account', _arUaeMoneyShort(G.oa), 'unapplied receipts / credits', '#7A510E')
+      + _arUaeKpi('Avg DSO', gd.n ? Math.round(gd.days / gd.n) + ' days' : '–', gd.n ? gd.n + ' invoices, paid ones included' : '')
+    + '</div>'
+    + '<div style="background:#FFFFFF;border:1px solid #E3EAF4;border-radius:12px;padding:12px 14px;margin-bottom:12px;">'
+      + '<div style="font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#7C8DA6;margin-bottom:8px;">Ageing of invoices (overdue days)</div>' + bar
+    + '</div>'
+    + '<div id="ar-table-wrap">' + _arUaeTable() + '</div>'
+    + '</div>';
+}
+
+function _arUaeRefreshTable(){ var el = document.getElementById('ar-table-wrap'); if (el) el.innerHTML = _arUaeTable(); else render(); }
+function arToggleCust(i){ var c = (window._arUaeShown || [])[i]; if (!c) return;
+  if (arState.open[c.name]) delete arState.open[c.name]; else arState.open[c.name] = true; _arUaeRefreshTable(); }
+function arSortBy(k){ if (arState.sort === k) arState.dir = -arState.dir; else { arState.sort = k; arState.dir = k === 'name' ? 1 : -1; } _arUaeRefreshTable(); }
+var _arSearchTimer = null;
+function arSearchInput(v){ arState.search = v; clearTimeout(_arSearchTimer); _arSearchTimer = setTimeout(_arUaeRefreshTable, 150); }
+function arExpandAll(){ if (Object.keys(arState.open).length) arState.open = {};
+  else (window._arUaeShown || []).forEach(function(c){ arState.open[c.name] = true; }); render(); }
+function arReload(){ arDataReady = false; arData = null; fetchArData(function(){ render(); }, true); render(); }
+
+
 /* ====================== OPERATION PENDENCY ====================== */
 function opPage(){
   if (!opDataReady) {
@@ -7968,7 +8209,7 @@ function render(){
   computeFilteredRepsRaw();
   buildZoneAggregates(); // pre-compute once per render, used by grandEntity/zoneEntity
   // Skip model() on insight pages — they don't use it, saves CPU
-  var M = (state.page==='customers'||state.page==='agents'||state.page==='tradelane'||state.page==='usage'||state.page==='teams'||state.page==='admin'||state.page==='finance'||state.page==='op') ? null : model();
+  var M = (state.page==='customers'||state.page==='agents'||state.page==='tradelane'||state.page==='usage'||state.page==='teams'||state.page==='admin'||state.page==='finance'||state.page==='op'||state.page==='ar') ? null : model();
   var app=document.getElementById('app');
   if(!app.querySelector('aside')){
     app.innerHTML = sidebar()
@@ -8000,6 +8241,7 @@ function render(){
     : state.page==='teams' ? ((currentUser&&['admin','hr'].indexOf((currentUser.role||'').toLowerCase())>-1)?teamsPage():(function(){state.page='sales';return salesPage();}()))
     : state.page==='admin' ? ((currentUser&&['admin','hr'].indexOf((currentUser.role||'').toLowerCase())>-1) ? adminPage() : (function(){ state.page='sales'; return salesPage(); })())
     : state.page==='finance' ? financePage()
+    : state.page==='ar' ? arPage()
     : state.page==='op' ? opPage()
     : '<div style="padding:20px 24px 32px;">'+(state.page==='leaderboard'?'':((state.reportView==='Weekly'||state.reportView==='Quarterly'||state.reportView==='Yearly') ? '' : kpiRow(M)))+(state.page==='leaderboard'?leaderboard():salesTable(M))+'</div>';
   if(state.page==='teams'){ mainEl.style.overflow='hidden'; mainEl.style.padding='0'; mainEl.style.display='flex'; mainEl.style.flexDirection='column'; } else { mainEl.style.overflow=''; mainEl.style.padding=''; mainEl.style.display=''; mainEl.style.flexDirection=''; }
@@ -8025,6 +8267,7 @@ function renderKeepTopbar(){
     : state.page==='usage' ? ((currentUser&&['admin','hr'].indexOf((currentUser.role||'').toLowerCase())>-1)?usagePage():(function(){state.page='sales';return salesPage();}()))
     : state.page==='teams' ? ((currentUser&&['admin','hr'].indexOf((currentUser.role||'').toLowerCase())>-1)?teamsPage():(function(){state.page='sales';return salesPage();}()))
     : state.page==='finance' ? financePage()
+    : state.page==='ar' ? arPage()
     : state.page==='op' ? opPage()
     : '<div style="padding:20px 24px 32px;">'+(state.page==='leaderboard'?'':((state.reportView==='Weekly'||state.reportView==='Quarterly'||state.reportView==='Yearly') ? '' : kpiRow(M)))+(state.page==='leaderboard'?leaderboard():salesTable(M))+'</div>';
   var drawerEl=document.getElementById('drawer-slot');
